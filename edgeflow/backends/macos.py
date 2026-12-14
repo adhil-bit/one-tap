@@ -256,7 +256,7 @@ class MacBackend(InputBackend):
                                        kCGEventTapOptionDefault, CGEventMask(mask),
                                        self._tap_cb, None)
         if not tap:
-            print("[edgeflow] macOS event tap refused: grant Accessibility "
+            emit("[edgeflow] macOS event tap refused: grant Accessibility "
                   "permission (System Settings -> Privacy & Security -> "
                   "Accessibility). Pointer sharing still works via polling.")
             self._poll_loop()

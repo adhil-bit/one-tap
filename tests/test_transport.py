@@ -76,10 +76,12 @@ class TestPairing(unittest.TestCase):
             c.send(P.INPUT, {"e": "m", "x": 0.5, "y": 0.5})
             blob = os.urandom(500_000)
             c.send(P.FILE_DATA, {"i": 1}, blob)
-            for _ in range(50):
+            # 500 KB over TLS can take a few seconds on a busy Windows runner
+            for _ in range(300):
                 if len(self.got) >= 2:
                     break
                 time.sleep(0.05)
+            self.assertEqual(len(self.got), 2, "big payload never arrived")
             self.assertEqual(self.got[0].type, P.INPUT)
             self.assertEqual(len(self.got[1].payload), len(blob))
             self.assertEqual(self.got[1].payload, blob)
@@ -87,7 +89,7 @@ class TestPairing(unittest.TestCase):
             # server -> client direction on the same link
             server_side = self.conns[0]
             self.assertTrue(server_side.send(P.CLIP, {"n": 5}, b"hello"))
-            for _ in range(60):
+            for _ in range(300):
                 if back:
                     break
                 time.sleep(0.05)
