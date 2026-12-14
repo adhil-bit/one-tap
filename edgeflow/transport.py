@@ -20,6 +20,20 @@ from . import tlsutil
 from .util import emit
 
 HANDSHAKE_TIMEOUT = 8.0
+# A TLS client speaks first (ClientHello, first byte 0x16); a plain client
+# waits for our challenge. This is how long we wait to tell them apart.
+PLAIN_SNIFF_TIMEOUT = 1.0
+
+
+def _client_speaks_tls(raw) -> bool:
+    try:
+        raw.settimeout(PLAIN_SNIFF_TIMEOUT)
+        first = raw.recv(1, socket.MSG_PEEK)
+        return first == b"\x16"
+    except socket.timeout:
+        return False
+    finally:
+        raw.settimeout(HANDSHAKE_TIMEOUT)
 DEFAULT_PORT = 47821
 
 OnMsg = Callable[["Connection", P.Msg], None]
@@ -197,8 +211,12 @@ def _client_handshake(sock, reader, key: bytes, me: PeerInfo) -> PeerInfo:
 class Server:
     def __init__(self, code: str, me: PeerInfo, port: int = DEFAULT_PORT,
                  cert_dir: str | None = None, use_tls: bool = True,
-                 bind: str = "0.0.0.0") -> None:
+                 bind: str = "0.0.0.0", allow_plain: bool = True) -> None:
         self.key = P.pairing_key(code)
+        # The Android app connects without TLS. With allow_plain a TLS host
+        # still accepts it (the pairing code is checked either way), so phones
+        # work without starting the host with --no-tls.
+        self.allow_plain = allow_plain
         self.me = me
         self.port = port
         self.bind = bind
@@ -249,7 +267,8 @@ class Server:
         sock = raw
         reader = P.FrameReader()
         try:
-            if self._ctx is not None:
+            if self._ctx is not None and (not self.allow_plain
+                                          or _client_speaks_tls(raw)):
                 sock = self._ctx.wrap_socket(raw, server_side=True)
                 fp = tlsutil.peer_fingerprint(sock)
             peer = _server_handshake(sock, reader, self.key, self.me)

@@ -115,6 +115,29 @@ class TestPairing(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_plain_client_on_tls_host(self):
+        """The Android app speaks plain TCP; a default (TLS) host must take it."""
+        c = transport.connect("127.0.0.1", self.port, "482-913", me("phone"), use_tls=False)
+        try:
+            self.assertEqual(c.peer.name, "host")
+            self.assertTrue(self.connected.wait(5), "host never saw the plain client")
+        finally:
+            c.close()
+
+    def test_plain_client_wrong_code_still_rejected(self):
+        with self.assertRaises(Exception):
+            transport.connect("127.0.0.1", self.port, "000-000", me("phone"), use_tls=False)
+
+    def test_tls_required_when_plain_disallowed(self):
+        srv = transport.Server("482-913", me("strict"), port=0, cert_dir=self.dir,
+                               use_tls=True, allow_plain=False)
+        port = srv.start()
+        try:
+            with self.assertRaises(Exception):
+                transport.connect("127.0.0.1", port, "482-913", me("phone"), use_tls=False)
+        finally:
+            srv.stop()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

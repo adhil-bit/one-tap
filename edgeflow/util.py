@@ -17,6 +17,19 @@ import threading
 
 _lock = threading.Lock()
 _closed = False
+_listeners: list = []
+
+
+def add_listener(fn) -> None:
+    """Also hand every log line to fn (the desktop window shows them)."""
+    _listeners.append(fn)
+
+
+def remove_listener(fn) -> None:
+    try:
+        _listeners.remove(fn)
+    except ValueError:
+        pass
 
 
 def _close_output() -> None:
@@ -41,6 +54,11 @@ def emit(text: str) -> None:
     with _lock:
         if _closed or sys.is_finalizing():
             return
+        for fn in list(_listeners):
+            try:
+                fn(text)
+            except Exception:
+                pass
         try:
             print(text, flush=True)
         except (ValueError, OSError, AttributeError):

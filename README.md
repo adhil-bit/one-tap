@@ -65,6 +65,19 @@ OS. Linux uses libX11 + libXtst, which every desktop already has.
 
 ## Use
 
+### The app (Windows and Ubuntu)
+
+Open **edgeflow** from the Start menu (Windows) or the app menu (Ubuntu). The
+window starts sharing straight away and shows two things to type into the
+edgeflow app on your phone or tablet: this PC's **address** and the **pairing
+code**. Connected devices appear in the list with the screen edge to push the
+mouse through. To have this PC driven by another one instead, use the *Use
+another PC's mouse* tab.
+
+Phones and tablets connect to a normal host - no `--no-tls` needed.
+
+### Command line
+
 On the machine with the mouse and keyboard:
 
 ```bash
