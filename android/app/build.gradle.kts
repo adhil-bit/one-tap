@@ -23,9 +23,25 @@ android {
     // passes "" for a missing step output, which used to create a signing
     // config pointing at an empty path and broke assembleRelease.
     val keystorePath = System.getenv("EDGEFLOW_KEYSTORE")?.takeIf { it.isNotBlank() }
+
+    // One committed key for sideload builds. CI used to generate a throwaway
+    // debug keystore per run, so a new APK could never install over the old one
+    // ("App not installed"). This key is for sideloading only - a Play upload
+    // should supply its own keystore through EDGEFLOW_KEYSTORE.
+    val sideloadStore = rootProject.file("sideload/edgeflow-sideload.p12")
+
     signingConfigs {
+        create("sideload") {
+            storeFile = sideloadStore
+            storeType = "PKCS12"
+            storePassword = "edgeflow"
+            keyAlias = "edgeflow"
+            keyPassword = "edgeflow"
+            enableV1Signing = true
+            enableV2Signing = true
+        }
         if (keystorePath != null) {
-            create("release") {
+            create("fromenv") {
                 storeFile = file(keystorePath)
                 storePassword = System.getenv("EDGEFLOW_STORE_PASSWORD")
                 keyAlias = System.getenv("EDGEFLOW_KEY_ALIAS")
@@ -39,13 +55,14 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfig = if (keystorePath != null) {
-                signingConfigs.getByName("release")
+                signingConfigs.getByName("fromenv")
             } else {
-                signingConfigs.getByName("debug")
+                signingConfigs.getByName("sideload")
             }
         }
         debug {
             applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("sideload")
         }
     }
 
