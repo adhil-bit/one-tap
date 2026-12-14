@@ -1,0 +1,297 @@
+"""Transport: TLS-pinned TCP with challenge-response pairing.
+
+Both roles share the same handshake shape:
+
+    server -> CHALLENGE {nonce, v}
+    client -> AUTH      {proof, id, name, platform, w, h}
+    server -> WELCOME   {id, name, platform, w, h}   (or REJECT {why})
+"""
+from __future__ import annotations
+
+import socket
+import ssl
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from . import protocol as P
+from . import tlsutil
+
+HANDSHAKE_TIMEOUT = 8.0
+DEFAULT_PORT = 47821
+
+OnMsg = Callable[["Connection", P.Msg], None]
+OnClose = Callable[["Connection", str], None]
+
+
+@dataclass
+class PeerInfo:
+    id: str
+    name: str
+    platform: str
+    w: int
+    h: int
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "name": self.name, "platform": self.platform,
+                "w": self.w, "h": self.h}
+
+    @staticmethod
+    def from_dict(d: dict) -> "PeerInfo":
+        return PeerInfo(str(d.get("id", "")), str(d.get("name", "peer")),
+                        str(d.get("platform", "unknown")),
+                        int(d.get("w", 0)), int(d.get("h", 0)))
+
+
+class Connection:
+    """One authenticated, framed link to a peer."""
+
+    def __init__(self, sock, peer: PeerInfo, fingerprint: str = "",
+                 reader: "P.FrameReader | None" = None) -> None:
+        self.sock = sock
+        self.peer = peer
+        self.fingerprint = fingerprint
+        # Keep the handshake reader: it may already hold pipelined frames.
+        self.reader = reader or P.FrameReader()
+        self._sendlock = threading.Lock()
+        self._closed = threading.Event()
+        self.on_msg: OnMsg | None = None
+        self.on_close: OnClose | None = None
+        self._thread: threading.Thread | None = None
+
+    # -- lifecycle --------------------------------------------------------
+    def start(self) -> "Connection":
+        self._thread = threading.Thread(target=self._loop, name=f"ef-{self.peer.id}",
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def _loop(self) -> None:
+        reason = "closed"
+        try:
+            self.sock.settimeout(1.0)
+            while not self._closed.is_set():
+                try:
+                    chunk = self.sock.recv(65536)
+                except socket.timeout:
+                    continue
+                except OSError as exc:
+                    reason = f"socket error: {exc}"
+                    break
+                if not chunk:
+                    reason = "peer closed"
+                    break
+                for msg in self.reader.feed(chunk):
+                    if msg.type == P.PING:
+                        self.send(P.PONG)
+                        continue
+                    if msg.type == P.PONG:
+                        continue
+                    if msg.type == P.BYE:
+                        reason = str(msg.get("why", "bye"))
+                        self._closed.set()
+                        break
+                    if self.on_msg:
+                        try:
+                            self.on_msg(self, msg)
+                        except Exception as exc:  # keep the link alive
+                            print(f"[edgeflow] handler error: {exc!r}")
+                if self._closed.is_set():
+                    break
+        finally:
+            self.close()
+            if self.on_close:
+                self.on_close(self, reason)
+
+    def send(self, mtype: str, header: dict | None = None, payload: bytes = b"") -> bool:
+        if self._closed.is_set():
+            return False
+        data = P.pack(mtype, header, payload)
+        try:
+            with self._sendlock:
+                self.sock.sendall(data)
+            return True
+        except OSError:
+            self.close()
+            return False
+
+    def close(self, why: str = "closed") -> None:
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        try:
+            with self._sendlock:
+                self.sock.sendall(P.pack(P.BYE, {"why": why}))
+        except OSError:
+            pass
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    @property
+    def closed(self) -> bool:
+        return self._closed.is_set()
+
+
+# ---- handshake -----------------------------------------------------------
+def _read_one(sock, reader, want, deadline: float) -> P.Msg | None:
+    """Read frames until one of `want` (a type or a set of types) arrives."""
+    while time.monotonic() < deadline:
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout:
+            continue
+        except OSError:
+            return None
+        if not chunk:
+            return None
+        for msg in reader.feed(chunk):
+            if msg.type == want or (isinstance(want, (set, tuple, list))
+                                    and msg.type in want):
+                return msg
+    return None
+
+
+def _server_handshake(sock, reader, key: bytes, me: PeerInfo) -> PeerInfo:
+    nonce = P.new_nonce()
+    sock.sendall(P.pack(P.CHALLENGE, {"nonce": nonce, "v": P.VERSION}))
+    msg = _read_one(sock, reader, P.AUTH, time.monotonic() + HANDSHAKE_TIMEOUT)
+    if msg is None:
+        raise ConnectionError("no auth reply")
+    if not P.verify_proof(key, nonce, str(msg.get("name", "")), msg.get("proof", "")):
+        sock.sendall(P.pack(P.REJECT, {"why": "bad pairing code"}))
+        raise ConnectionError("bad pairing code")
+    peer = PeerInfo.from_dict(msg.header)
+    sock.sendall(P.pack(P.WELCOME, me.to_dict()))
+    return peer
+
+
+def _client_handshake(sock, reader, key: bytes, me: PeerInfo) -> PeerInfo:
+    challenge = _read_one(sock, reader, P.CHALLENGE, time.monotonic() + HANDSHAKE_TIMEOUT)
+    if challenge is None:
+        raise ConnectionError("no challenge from host")
+    nonce = str(challenge.get("nonce", ""))
+    sock.sendall(P.pack(P.AUTH, {**me.to_dict(),
+                                 "proof": P.make_proof(key, nonce, me.name)}))
+    reply = _read_one(sock, reader, (P.WELCOME, P.REJECT),
+                      time.monotonic() + HANDSHAKE_TIMEOUT)
+    if reply is None:
+        raise ConnectionError("no reply from host")
+    if reply.type == P.REJECT:
+        raise ConnectionError(str(reply.get("why", "rejected")))
+    return PeerInfo.from_dict(reply.header)
+
+
+# ---- public API ----------------------------------------------------------
+class Server:
+    def __init__(self, code: str, me: PeerInfo, port: int = DEFAULT_PORT,
+                 cert_dir: str | None = None, use_tls: bool = True,
+                 bind: str = "0.0.0.0") -> None:
+        self.key = P.pairing_key(code)
+        self.me = me
+        self.port = port
+        self.bind = bind
+        self.use_tls = use_tls
+        self.on_peer: Callable[[Connection], None] | None = None
+        self.on_msg: OnMsg | None = None
+        self.on_close: OnClose | None = None
+        self.fingerprint = ""
+        self._ctx = None
+        if use_tls:
+            import os
+            cert_dir = cert_dir or os.path.expanduser("~/.config/edgeflow")
+            os.makedirs(cert_dir, exist_ok=True)
+            cert = os.path.join(cert_dir, "cert.pem")
+            keyf = os.path.join(cert_dir, "key.pem")
+            tlsutil.ensure_cert(cert, keyf)
+            self.fingerprint = tlsutil.fingerprint(cert)
+            self._ctx = tlsutil.server_context(cert, keyf)
+        self._srv: socket.socket | None = None
+        self._stop = threading.Event()
+
+    def start(self) -> int:
+        srv = socket.socket(socket.AF_INET6 if ":" in self.bind else socket.AF_INET,
+                            socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((self.bind, self.port))
+        srv.listen(8)
+        srv.settimeout(0.5)
+        self.port = srv.getsockname()[1]
+        self._srv = srv
+        threading.Thread(target=self._accept_loop, name="ef-accept", daemon=True).start()
+        return self.port
+
+    def _accept_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                raw, addr = self._srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(target=self._handle, args=(raw, addr),
+                             name="ef-peer", daemon=True).start()
+
+    def _handle(self, raw, addr) -> None:
+        raw.settimeout(HANDSHAKE_TIMEOUT)
+        fp = ""
+        sock = raw
+        reader = P.FrameReader()
+        try:
+            if self._ctx is not None:
+                sock = self._ctx.wrap_socket(raw, server_side=True)
+                fp = tlsutil.peer_fingerprint(sock)
+            peer = _server_handshake(sock, reader, self.key, self.me)
+        except (OSError, ssl.SSLError, ConnectionError) as exc:
+            print(f"[edgeflow] {addr[0]} rejected: {exc}")
+            try:
+                raw.close()
+            except OSError:
+                pass
+            return
+        conn = Connection(sock, peer, fp, reader)
+        conn.on_msg = self.on_msg
+        conn.on_close = self.on_close
+        conn.start()
+        if self.on_peer:
+            self.on_peer(conn)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._srv:
+            try:
+                self._srv.close()
+            except OSError:
+                pass
+
+
+def connect(host: str, port: int, code: str, me: PeerInfo,
+            expected_fp: str | None = None, use_tls: bool = True,
+            timeout: float = HANDSHAKE_TIMEOUT) -> Connection:
+    raw = socket.create_connection((host, port), timeout=timeout)
+    raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    sock = raw
+    reader = P.FrameReader()
+    fp = ""
+    try:
+        if use_tls:
+            ctx = tlsutil.client_context("", expected_fp)
+            sock = ctx.wrap_socket(raw, server_hostname=None)
+            fp = tlsutil.peer_fingerprint(sock)
+            if expected_fp and fp != expected_fp:
+                raise ConnectionError(f"certificate changed: expected {expected_fp}, got {fp}")
+        peer = _client_handshake(sock, reader, P.pairing_key(code), me)
+    except (OSError, ssl.SSLError, ConnectionError):
+        try:
+            raw.close()
+        except OSError:
+            pass
+        raise
+    sock.settimeout(1.0)
+    return Connection(sock, peer, fp, reader)

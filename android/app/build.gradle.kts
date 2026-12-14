@@ -1,0 +1,64 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "dev.edgeflow"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "dev.edgeflow"
+        minSdk = 26            // Android 8.0: dispatchGesture + accessibility overlay
+        targetSdk = 34
+        versionCode = (System.getenv("EDGEFLOW_VERSION_CODE") ?: "1").toInt()
+        versionName = System.getenv("EDGEFLOW_VERSION_NAME") ?: "0.1.0"
+    }
+
+    // A release build is signed with the CI keystore when one is supplied, and
+    // falls back to the debug key so `assembleRelease` always produces an APK.
+    val keystorePath = System.getenv("EDGEFLOW_KEYSTORE")
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("EDGEFLOW_STORE_PASSWORD")
+                keyAlias = System.getenv("EDGEFLOW_KEY_ALIAS")
+                keyPassword = System.getenv("EDGEFLOW_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = if (keystorePath != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+        debug {
+            applicationIdSuffix = ".debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+    packaging {
+        resources.excludes += setOf("META-INF/*.kotlin_module")
+    }
+}
+
+// No dependencies on purpose: no Play services, no sign-in, no analytics.
+dependencies {}

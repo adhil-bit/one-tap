@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">edgeflow</string>
+    <string name="service_description">Lets a paired PC move a cursor on this device. Used only while you are connected.</string>
+</resources>

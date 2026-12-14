@@ -1,0 +1,375 @@
+"""The agent: turns local input into remote input.
+
+Two roles share one class.
+
+host
+    Owns the screen layout. Captures local input, decides local vs. remote,
+    grabs the keyboard/pointer while the pointer lives on a peer, syncs the
+    clipboard and sends files.
+
+peer
+    Connects to a host and injects whatever it is told to inject. A phone or
+    tablet runs this role.
+
+Coordinates: while the pointer is away, local deltas are scaled onto the peer's
+screen, so a 1080p laptop can push a 4K Mac cursor across its whole width.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+
+from . import events as E
+from . import protocol as P
+from .backends.base import InputBackend
+from .layout import Crossing, Device, Layout
+from .transport import Connection, PeerInfo, Server, connect
+
+CHUNK = 64 * 1024
+CLIP_POLL = 0.6
+CTRL = "ctl"
+
+
+def log(msg: str) -> None:
+    print(f"[edgeflow] {msg}", flush=True)
+
+
+@dataclass
+class EdgePeers:
+    """Peer connections on a host, keyed by device id."""
+
+    by_id: dict[str, Connection] = field(default_factory=dict)
+
+    def add(self, conn: Connection):
+        self.by_id[conn.peer.id] = conn
+
+    def remove(self, dev_id: str):
+        self.by_id.pop(dev_id, None)
+
+    def get(self, dev_id: str):
+        return self.by_id.get(dev_id)
+
+
+class Agent:
+    def __init__(self, me: PeerInfo, backend: InputBackend, code: str,
+                 port: int = 47821, use_tls: bool = True, cert_dir: str | None = None,
+                 preferred_edges: dict[str, str] | None = None) -> None:
+        self.me = me
+        self.backend = backend
+        self.code = code
+        self.port = port
+        self.use_tls = use_tls
+        self.cert_dir = cert_dir
+        self.server: Server | None = None
+        self.layout: Layout | None = None
+        self.peers = EdgePeers()
+        self.remote: Connection | None = None
+        self.remote_dev: Device | None = None
+        self.rpos = [0.0, 0.0]           # virtual pointer position on the peer
+        self.park = (0, 0)               # local pointer spot saved on cross-over
+        self._clip_hash = ""
+        self._clip_stop = threading.Event()
+        self._clip_thread: threading.Thread | None = None
+        self.files_dir = os.path.expanduser("~/Downloads/edgeflow")
+        self._incoming: dict[int, dict] = {}
+        self._file_seq = 0
+        self.on_status = None
+        # peer name -> edge, from config: {"right": "Pixel"} reversed
+        self.preferred = {v.lower(): k for k, v in (preferred_edges or {}).items()}
+
+    # ---------------------------------------------------------------- host
+    def start_host(self, layout: Layout) -> int:
+        self.layout = layout
+        self.server = Server(self.code, self.me, port=self.port,
+                             cert_dir=self.cert_dir, use_tls=self.use_tls)
+        self.server.on_peer = self._peer_joined
+        self.server.on_msg = self._host_msg
+        self.server.on_close = self._peer_left
+        port = self.server.start()
+        if self.server.fingerprint:
+            log(f"host fingerprint {self.server.fingerprint}")
+        log(f"hosting on port {port}; pairing code {self.code}")
+        self.backend.start_capture(self._on_local)
+        self._start_clip_watch(broadcast=self._broadcast_clip)
+        return port
+
+    def _peer_joined(self, conn: Connection) -> None:
+        side = self._pick_side(conn.peer)
+        dev = Device(conn.peer.id, conn.peer.name, conn.peer.w or 1080,
+                     conn.peer.h or 1920, conn.peer.platform)
+        self.layout.place(side, dev)
+        self.peers.add(conn)
+        log(f"{conn.peer.name} joined ({conn.peer.platform} "
+            f"{dev.w}x{dev.h}) on the {side} edge")
+        conn.send(CTRL, {"action": "layout", "w": self.layout.host_w,
+                         "h": self.layout.host_h, "side": side})
+        if self.on_status:
+            self.on_status(self.status())
+
+    def _pick_side(self, peer: PeerInfo) -> str:
+        taken = set(self.layout.devices())
+        for side, dev in self.layout.devices().items():
+            if dev.id == peer.id:
+                return side
+        want = self.preferred.get(peer.name.lower())
+        if want and want not in taken:
+            return want
+        for side in ("right", "left", "bottom", "top"):
+            if side not in taken:
+                return side
+        raise RuntimeError("all four edges are taken")
+
+    def _peer_left(self, conn: Connection, why: str) -> None:
+        self.peers.remove(conn.peer.id)
+        if self.remote is conn:
+            self._return_home(silent=True)
+        if self.layout:
+            for side, dev in self.layout.devices().items():
+                if dev.id == conn.peer.id:
+                    self.layout.unplace(side)
+        log(f"{conn.peer.name} disconnected ({why})")
+        if self.on_status:
+            self.on_status(self.status())
+
+    # ------------------------------------------------------- local capture
+    def _on_local(self, ev: E.InputEvent, x: int, y: int, dx: int, dy: int) -> None:
+        if self.remote is None:
+            if ev.kind == E.MOVE and self.layout is not None:
+                crossing = self.layout.exit_edge(x, y, dx, dy)
+                if crossing is not None:
+                    self._cross_to(crossing, x, y)
+            return
+        # pointer currently lives on a peer
+        if ev.kind == E.MOVE:
+            self._remote_motion(dx, dy)
+        else:
+            self.remote.send(P.INPUT, ev.to_dict())
+
+    def _cross_to(self, crossing: Crossing, x: int, y: int) -> None:
+        conn = self.peers.get(crossing.device.id)
+        if conn is None or conn.closed:
+            return
+        self.remote = conn
+        self.remote_dev = crossing.device
+        self.rpos = [float(crossing.entry_pos[0]), float(crossing.entry_pos[1])]
+        self.park = (x, y)
+        w, h = self.backend.screen_size()
+        self.backend.warp(w // 2, h // 2)          # park so deltas keep flowing
+        self.backend.grab_input(self._on_local)
+        conn.send(CTRL, {"action": "enter", "x": crossing.entry_pos[0],
+                         "y": crossing.entry_pos[1]})
+        self._send_pos()
+        log(f"-> {crossing.device.name}")
+
+    def _remote_motion(self, dx: int, dy: int) -> None:
+        if not self.remote or not self.remote_dev:
+            return
+        hw, hh = self.layout.host_w, self.layout.host_h
+        dev = self.remote_dev
+        sx = dev.w / max(hw, 1)
+        sy = dev.h / max(hh, 1)
+        nx = self.rpos[0] + dx * sx
+        ny = self.rpos[1] + dy * sy
+        side = None
+        for s, d in self.layout.devices().items():
+            if d.id == dev.id:
+                side = s
+                break
+        # Pushing further out on the home-facing edge brings the pointer back.
+        if side == "right" and nx <= 0 and dx < 0:
+            return self._return_home()
+        if side == "left" and nx >= dev.w - 1 and dx > 0:
+            return self._return_home()
+        if side == "bottom" and ny <= 0 and dy < 0:
+            return self._return_home()
+        if side == "top" and ny >= dev.h - 1 and dy > 0:
+            return self._return_home()
+        self.rpos = [min(max(nx, 0.0), dev.w - 1.0), min(max(ny, 0.0), dev.h - 1.0)]
+        self._send_pos()
+
+    def _send_pos(self) -> None:
+        if not self.remote or not self.remote_dev:
+            return
+        dev = self.remote_dev
+        self.remote.send(P.INPUT, E.move(self.rpos[0] / max(dev.w - 1, 1),
+                                         self.rpos[1] / max(dev.h - 1, 1)).to_dict())
+
+    def _return_home(self, silent: bool = False) -> None:
+        conn, dev = self.remote, self.remote_dev
+        self.remote = None
+        self.remote_dev = None
+        self.backend.release_input()
+        if conn and not conn.closed:
+            conn.send(CTRL, {"action": "leave"})
+        if self.park != (0, 0):
+            self.backend.warp(*self.park)
+        if self.layout:
+            self.layout.mark_crossed()
+        if not silent and dev:
+            log(f"<- {dev.name}")
+
+    # ------------------------------------------------------- host messages
+    def _host_msg(self, conn: Connection, msg: P.Msg) -> None:
+        if msg.type == P.CLIP:
+            self._apply_remote_clip(msg.payload)
+        elif msg.type == P.FILE_OFFER:
+            self._file_start(msg)
+        elif msg.type == P.FILE_DATA:
+            self._file_chunk(msg)
+        elif msg.type == P.FILE_DONE:
+            self._file_end(msg)
+        elif msg.type == CTRL and msg.get("action") == "input":
+            # a peer driving us (phone -> PC)
+            try:
+                self.backend.inject(E.InputEvent.from_dict(msg["ev"]))
+            except (KeyError, ValueError):
+                pass
+
+    # ------------------------------------------------------------- peer role
+    def join(self, host: str, port: int | None = None,
+             expected_fp: str | None = None) -> Connection:
+        conn = connect(host, port or self.port, self.code, self.me,
+                       expected_fp=expected_fp, use_tls=self.use_tls)
+        conn.on_msg = self._peer_msg
+        conn.on_close = lambda c, why: log(f"host gone ({why})")
+        conn.start()
+        log(f"paired with {conn.peer.name} ({conn.peer.platform})")
+        self._start_clip_watch(broadcast=lambda data: conn.send(P.CLIP, {}, data))
+        return conn
+
+    def _peer_msg(self, conn: Connection, msg: P.Msg) -> None:
+        if msg.type == P.INPUT:
+            try:
+                self.backend.inject(E.InputEvent.from_dict(msg.header))
+            except (KeyError, ValueError) as exc:
+                log(f"bad input event: {exc}")
+        elif msg.type == CTRL:
+            action = msg.get("action")
+            if action == "enter":
+                self.backend.warp(int(msg.get("x", 0)), int(msg.get("y", 0)))
+                self._driving = True
+                log("host pointer entered this screen")
+            elif action == "leave":
+                self._driving = False
+                log("host pointer left this screen")
+            elif action == "layout":
+                log(f"host screen {msg.get('w')}x{msg.get('h')}, "
+                    f"I am on its {msg.get('side')} edge")
+        elif msg.type == P.CLIP:
+            self._apply_remote_clip(msg.payload)
+        elif msg.type == P.FILE_OFFER:
+            self._file_start(msg)
+        elif msg.type == P.FILE_DATA:
+            self._file_chunk(msg)
+        elif msg.type == P.FILE_DONE:
+            self._file_end(msg)
+
+    # ------------------------------------------------------------ clipboard
+    def _start_clip_watch(self, broadcast) -> None:
+        self._clip_stop.clear()
+        self._clip_hash = self._hash(self.backend.clipboard_get())
+
+        def loop():
+            while not self._clip_stop.is_set():
+                time.sleep(CLIP_POLL)
+                try:
+                    data = self.backend.clipboard_get()
+                except Exception:
+                    continue
+                h = self._hash(data)
+                if data and h != self._clip_hash:
+                    self._clip_hash = h
+                    broadcast(data)
+
+        self._clip_thread = threading.Thread(target=loop, name="ef-clip", daemon=True)
+        self._clip_thread.start()
+
+    def _broadcast_clip(self, data: bytes) -> None:
+        for conn in list(self.peers.by_id.values()):
+            conn.send(P.CLIP, {}, data)
+
+    def _apply_remote_clip(self, data: bytes) -> None:
+        if not data:
+            return
+        h = self._hash(data)
+        if h == self._clip_hash:
+            return
+        self._clip_hash = h
+        try:
+            self.backend.clipboard_set(data)
+        except Exception as exc:
+            log(f"clipboard write failed: {exc}")
+
+    @staticmethod
+    def _hash(data: bytes) -> str:
+        return hashlib.sha1(data).hexdigest() if data else ""
+
+    # ------------------------------------------------------------- files
+    def send_file(self, conn: Connection, path: str) -> None:
+        size = os.path.getsize(path)
+        name = os.path.basename(path)
+        self._file_seq += 1
+        fid = self._file_seq
+        conn.send(P.FILE_OFFER, {"i": fid, "name": name, "size": size})
+        sent = 0
+        with open(path, "rb") as fh:
+            while True:
+                chunk = fh.read(CHUNK)
+                if not chunk:
+                    break
+                conn.send(P.FILE_DATA, {"i": fid}, chunk)
+                sent += len(chunk)
+        conn.send(P.FILE_DONE, {"i": fid, "name": name, "size": sent})
+        log(f"sent {name} ({sent} bytes) to {conn.peer.name}")
+
+    def _file_start(self, msg: P.Msg) -> None:
+        fid = int(msg.get("i", 0))
+        name = os.path.basename(str(msg.get("name", "file")))
+        os.makedirs(self.files_dir, exist_ok=True)
+        target = os.path.join(self.files_dir, name)
+        self._incoming[fid] = {"fh": open(target, "wb"), "path": target,
+                               "got": 0, "size": int(msg.get("size", 0))}
+        log(f"receiving {name}")
+
+    def _file_chunk(self, msg: P.Msg) -> None:
+        entry = self._incoming.get(int(msg.get("i", 0)))
+        if not entry:
+            return
+        entry["fh"].write(msg.payload)
+        entry["got"] += len(msg.payload)
+
+    def _file_end(self, msg: P.Msg) -> None:
+        entry = self._incoming.pop(int(msg.get("i", 0)), None)
+        if not entry:
+            return
+        entry["fh"].close()
+        log(f"saved {entry['path']} ({entry['got']} bytes)")
+
+    # ------------------------------------------------------------- misc
+    def status(self) -> dict:
+        return {
+            "name": self.me.name,
+            "platform": self.me.platform,
+            "screen": list(self.backend.screen_size()),
+            "capabilities": list(self.backend.capabilities),
+            "port": self.port,
+            "fingerprint": self.server.fingerprint if self.server else "",
+            "peers": [{"name": c.peer.name, "platform": c.peer.platform,
+                       "w": c.peer.w, "h": c.peer.h}
+                      for c in self.peers.by_id.values()],
+            "remote": self.remote.peer.name if self.remote else None,
+            "layout": self.layout.to_dict() if self.layout else None,
+        }
+
+    def stop(self) -> None:
+        self._clip_stop.set()
+        self.backend.release_input()
+        self.backend.stop_capture()
+        for conn in list(self.peers.by_id.values()):
+            conn.close()
+        if self.server:
+            self.server.stop()
+        self.backend.close()

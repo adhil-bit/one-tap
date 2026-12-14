@@ -1,0 +1,118 @@
+import os
+import sys
+import threading
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from edgeflow import protocol as P  # noqa: E402
+from edgeflow import tlsutil, transport  # noqa: E402
+
+
+def me(name="host", w=1920, h=1080, plat="linux"):
+    return transport.PeerInfo(name.lower(), name, plat, w, h)
+
+
+class TestPairing(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tlsutil.TempCert()
+        self.cert, self.key = self.tmp.__enter__()
+        self.dir = os.path.dirname(self.cert)
+        self.srv = transport.Server("482-913", me("host"), port=0,
+                                    cert_dir=self.dir, use_tls=True)
+        self.port = self.srv.start()
+        self.got = []
+        self.connected = threading.Event()
+        self.closed = threading.Event()
+        self.srv.on_msg = lambda c, m: self.got.append(m)
+        self.peers = []
+
+        self.conns = []
+
+        def _on_peer(c):
+            self.peers.append(c.peer)
+            self.conns.append(c)
+            self.connected.set()
+
+        self.srv.on_peer = _on_peer
+        self.srv.on_close = lambda c, why: self.closed.set()
+
+    def tearDown(self):
+        self.srv.stop()
+        self.tmp.__exit__(None, None, None)
+
+    def test_good_code_connects(self):
+        c = transport.connect("127.0.0.1", self.port, "482-913", me("phone"), use_tls=True)
+        try:
+            self.assertTrue(self.connected.wait(3))
+            # client learns the host's identity, host learns the client's
+            self.assertEqual(c.peer.name, "host")
+            self.assertEqual(self.peers[0].name, "phone")
+            self.assertEqual(self.peers[0].w, 1920)
+        finally:
+            c.close()
+
+    def test_wrong_code_rejected(self):
+        with self.assertRaises(Exception):
+            transport.connect("127.0.0.1", self.port, "999-999", me("phone"), use_tls=True)
+
+    def test_fingerprint_pinning(self):
+        good = self.srv.fingerprint
+        with self.assertRaises(Exception):
+            transport.connect("127.0.0.1", self.port, "482-913", me("phone"),
+                              expected_fp="0000-0000-0000-0000", use_tls=True)
+        c = transport.connect("127.0.0.1", self.port, "482-913", me("phone"),
+                              expected_fp=good, use_tls=True)
+        self.assertEqual(c.fingerprint, good)
+        c.close()
+
+    def test_bidirectional_messages_and_big_payload(self):
+        c = transport.connect("127.0.0.1", self.port, "482-913", me("phone"), use_tls=True)
+        back = []
+        c.on_msg = lambda conn, m: back.append(m)
+        c.start()
+        try:
+            c.send(P.INPUT, {"e": "m", "x": 0.5, "y": 0.5})
+            blob = os.urandom(500_000)
+            c.send(P.FILE_DATA, {"i": 1}, blob)
+            for _ in range(50):
+                if len(self.got) >= 2:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(self.got[0].type, P.INPUT)
+            self.assertEqual(len(self.got[1].payload), len(blob))
+            self.assertEqual(self.got[1].payload, blob)
+
+            # server -> client direction on the same link
+            server_side = self.conns[0]
+            self.assertTrue(server_side.send(P.CLIP, {"n": 5}, b"hello"))
+            for _ in range(60):
+                if back:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(back[0].type, P.CLIP)
+            self.assertEqual(back[0].payload, b"hello")
+        finally:
+            c.close()
+
+    def test_close_detected(self):
+        c = transport.connect("127.0.0.1", self.port, "482-913", me("phone"), use_tls=True)
+        c.start()
+        c.close()
+        self.assertTrue(self.closed.wait(3), "server did not notice the disconnect")
+
+    def test_no_tls_mode(self):
+        srv = transport.Server("777-777", me("host2"), port=0, use_tls=False)
+        port = srv.start()
+        try:
+            c = transport.connect("127.0.0.1", port, "777-777", me("tab"), use_tls=False)
+            self.assertEqual(c.peer.name, "host2")
+            self.assertEqual(c.fingerprint, "")
+            c.close()
+        finally:
+            srv.stop()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
