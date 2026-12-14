@@ -46,7 +46,7 @@ jobs:
       - name: Tests that run on every OS
         shell: bash
         run: |
-          for m in test_core test_transport test_agent test_audio; do
+          for m in test_core test_transport test_agent test_audio test_shutdown; do
             echo "::group::$m"
             python -m unittest discover -s tests -p "$m.py" -v
             echo "::endgroup::"

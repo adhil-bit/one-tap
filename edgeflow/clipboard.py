@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -52,7 +53,14 @@ class _XEvent(ctypes.Union):
 
 
 class ClipboardX11:
-    """Owns a hidden window that serves the CLIPBOARD selection."""
+    """Owns a hidden window that serves the CLIPBOARD selection.
+
+    Every Xlib call for this connection happens on one worker thread. Xlib is
+    only thread-safe after XInitThreads and only for well-behaved callers;
+    keeping a single owner removes the whole class of crashes (a real SIGSEGV
+    was seen when a request thread and the selection-serving thread shared the
+    same Display).
+    """
 
     def __init__(self) -> None:
         lib = ctypes.util.find_library("X11") or "libX11.so.6"
@@ -60,10 +68,6 @@ class ClipboardX11:
         self.x = x
         x.XOpenDisplay.restype = c_void_p
         x.XOpenDisplay.argtypes = [c_char_p]
-        try:
-            x.XInitThreads()   # one object, two threads: pump + request
-        except AttributeError:
-            pass
         self.dpy = x.XOpenDisplay(None)
         if not self.dpy:
             raise RuntimeError("no X display for clipboard")
@@ -80,13 +84,12 @@ class ClipboardX11:
         self.A_UTF8 = self._atom("UTF8_STRING")
         self.A_TARGETS = self._atom("TARGETS")
         self.A_TEXT = self._atom("TEXT")
-        self.A_INCR = self._atom("INCR")
         self.A_DATA = self._atom("EDGEFLOW_DATA")
         x.XSetSelectionOwner.argtypes = [c_void_p, c_ulong, c_ulong, c_ulong]
         x.XGetSelectionOwner.restype = c_ulong
         x.XGetSelectionOwner.argtypes = [c_void_p, c_ulong]
         x.XChangeProperty.argtypes = [c_void_p, c_ulong, c_ulong, c_ulong, c_int,
-                                      c_int, c_char_p, c_int]
+                                      c_int, c_void_p, c_int]
         x.XGetWindowProperty.argtypes = [
             c_void_p, c_ulong, c_ulong, c_long, c_long, c_bool, c_ulong,
             POINTER(c_ulong), POINTER(c_int), POINTER(c_ulong),
@@ -99,41 +102,101 @@ class ClipboardX11:
         x.XSendEvent.argtypes = [c_void_p, c_ulong, c_bool, c_long, POINTER(_XEvent)]
         x.XFlush.argtypes = [c_void_p]
         x.XSync.argtypes = [c_void_p, c_bool]
+        x.XFree.argtypes = [c_void_p]
         self._data = b""
         self._lock = threading.Lock()
-        self._serving = True
-        self._got = b""
-        self._got_event = threading.Event()
-        # One thread owns the X event queue for this connection: it answers
-        # SelectionRequests and delivers SelectionNotify results to get().
-        self._server: threading.Thread = threading.Thread(
-            target=self._serve, name="ef-clip-serve", daemon=True)
-        self._server.start()
+        self._running = True
+        self._jobs: "queue.Queue" = queue.Queue()
+        self._pending: dict | None = None
+        self._worker = threading.Thread(target=self._loop, name="ef-clip",
+                                        daemon=True)
+        self._worker.start()
 
     def _atom(self, name: str) -> int:
         return int(self.x.XInternAtom(self.dpy, name.encode(), False))
 
-    # -- owner side -------------------------------------------------------
+    # -- public API: jobs are executed by the worker thread ----------------
     def set(self, data: bytes) -> None:
+        done = threading.Event()
+        self._jobs.put(("set", data, done, {}))
+        done.wait(2.0)
+
+    def get(self, timeout: float = 2.0) -> bytes:
+        done = threading.Event()
+        box: dict = {}
+        self._jobs.put(("get", None, done, box))
+        done.wait(timeout)
+        return box.get("data", b"")
+
+    def close(self) -> None:
+        self._running = False
+        self._jobs.put(("stop", None, threading.Event(), {}))
+        if self._worker.is_alive():
+            self._worker.join(timeout=1.0)
+        try:
+            self.x.XCloseDisplay(self.dpy)
+        except (OSError, AttributeError):
+            pass
+
+    # -- worker ------------------------------------------------------------
+    def _loop(self) -> None:
+        while self._running:
+            self._pump()
+            self._expire_pending()
+            try:
+                job = self._jobs.get(timeout=0.01)
+            except queue.Empty:
+                continue
+            kind, data, done, box = job
+            try:
+                if kind == "set":
+                    self._do_set(data)
+                    done.set()
+                elif kind == "get":
+                    self._do_get(done, box)
+                else:
+                    return
+            finally:
+                if kind == "set":
+                    done.set()
+
+    def _do_set(self, data: bytes) -> None:
         with self._lock:
             self._data = data
         self.x.XSetSelectionOwner(self.dpy, self.A_CLIPBOARD, self.win, CurrentTime)
         self.x.XSync(self.dpy, False)
 
-    def _serve(self) -> None:
+    def _do_get(self, done, box) -> None:
+        owner = self.x.XGetSelectionOwner(self.dpy, self.A_CLIPBOARD)
+        if not owner:
+            box["data"] = b""
+            done.set()
+            return
+        self.x.XConvertSelection(self.dpy, self.A_CLIPBOARD, self.A_UTF8,
+                                 self.A_DATA, self.win, CurrentTime)
+        self.x.XFlush(self.dpy)
+        self._pending = {"done": done, "box": box, "deadline": _now() + 2.0}
+
+    def _expire_pending(self) -> None:
+        p = self._pending
+        if p and _now() > p["deadline"]:
+            p["box"]["data"] = b""
+            p["done"].set()
+            self._pending = None
+
+    def _pump(self) -> None:
         ev = _XEvent()
-        while self._serving:
-            if not self.x.XPending(self.dpy):
-                threading.Event().wait(0.05)
-                continue
+        while self.x.XPending(self.dpy):
             self.x.XNextEvent(self.dpy, byref(ev))
             if ev.type == SelectionRequest:
                 self._answer(ev.selreq)
             elif ev.type == SelectionNotify:
-                if ev.selnotify.selection == self.A_CLIPBOARD:
-                    self._got = (self._read_prop(self.win, self.A_DATA)
-                                 if ev.selnotify.property else b"")
-                    self._got_event.set()
+                p = self._pending
+                if p and ev.selnotify.selection == self.A_CLIPBOARD:
+                    p["box"]["data"] = (self._read_prop(self.win, self.A_DATA)
+                                        if ev.selnotify.property else b"")
+                    self._pending = None
+                    p["done"].set()
             elif ev.type == SelectionClear:
                 with self._lock:
                     self._data = b""
@@ -156,29 +219,14 @@ class ClipboardX11:
         if req.target == self.A_TARGETS:
             atoms = (c_ulong * 3)(self.A_UTF8, self.A_TEXT, XA_STRING)
             self.x.XChangeProperty(self.dpy, req.requestor, prop, 4, 32,
-                                   PropModeReplace, ctypes.cast(
-                                       atoms, c_char_p), 3)
+                                   PropModeReplace, ctypes.cast(atoms, c_void_p), 3)
         elif req.target in (self.A_UTF8, self.A_TEXT, XA_STRING):
             self.x.XChangeProperty(self.dpy, req.requestor, prop, req.target, 8,
-                                   PropModeReplace, data or b"", len(data))
+                                   PropModeReplace, data, len(data))
         else:
             n.property = 0
         self.x.XSendEvent(self.dpy, req.requestor, True, 0, byref(reply))
         self.x.XFlush(self.dpy)
-
-    # -- consumer side ----------------------------------------------------
-    def get(self, timeout: float = 2.0) -> bytes:
-        owner = self.x.XGetSelectionOwner(self.dpy, self.A_CLIPBOARD)
-        if not owner:
-            return b""
-        self._got_event.clear()
-        self._got = b""
-        self.x.XConvertSelection(self.dpy, self.A_CLIPBOARD, self.A_UTF8,
-                                 self.A_DATA, self.win, CurrentTime)
-        self.x.XFlush(self.dpy)
-        if not self._got_event.wait(timeout):
-            return b""
-        return self._got
 
     def _read_prop(self, win: int, prop: int) -> bytes:
         atype, aformat = c_ulong(), c_int()
@@ -192,11 +240,8 @@ class ClipboardX11:
                 byref(atype), byref(aformat), byref(nitems), byref(after), byref(ptr))
             if rc != 0 or not ptr:
                 break
-            if aformat.value == 32:
-                out += ctypes.string_at(ptr, nitems.value * 4)
-            else:
-                out += ctypes.string_at(ptr, nitems.value * max(aformat.value // 8, 1))
-            self.x.XFree.argtypes = [c_void_p]
+            width = 4 if aformat.value == 32 else max(aformat.value // 8, 1)
+            out += ctypes.string_at(ptr, nitems.value * width)
             self.x.XFree(ptr)
             if not after.value:
                 break
@@ -204,13 +249,6 @@ class ClipboardX11:
         self.x.XDeleteProperty(self.dpy, win, prop)
         self.x.XFlush(self.dpy)
         return out
-
-    def close(self) -> None:
-        self._serving = False
-        try:
-            self.x.XCloseDisplay(self.dpy)
-        except (OSError, AttributeError):
-            pass
 
 
 def _now() -> float:

@@ -17,6 +17,7 @@ from typing import Callable
 
 from . import protocol as P
 from . import tlsutil
+from .util import emit
 
 HANDSHAKE_TIMEOUT = 8.0
 DEFAULT_PORT = 47821
@@ -96,7 +97,7 @@ class Connection:
                         try:
                             self.on_msg(self, msg)
                         except Exception as exc:  # keep the link alive
-                            print(f"[edgeflow] handler error: {exc!r}")
+                            emit(f"[edgeflow] handler error: {exc!r}")
                 if self._closed.is_set():
                     break
         finally:
@@ -115,6 +116,10 @@ class Connection:
         except OSError:
             self.close()
             return False
+
+    def join(self, timeout: float = 1.0) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
 
     def close(self, why: str = "closed") -> None:
         if self._closed.is_set():
@@ -249,7 +254,7 @@ class Server:
                 fp = tlsutil.peer_fingerprint(sock)
             peer = _server_handshake(sock, reader, self.key, self.me)
         except (OSError, ssl.SSLError, ConnectionError) as exc:
-            print(f"[edgeflow] {addr[0]} rejected: {exc}")
+            emit(f"[edgeflow] {addr[0]} rejected: {exc}")
             try:
                 raw.close()
             except OSError:

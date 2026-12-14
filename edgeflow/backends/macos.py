@@ -17,6 +17,7 @@ import time
 
 from .. import events as E
 from ..clipboard import make_clipboard
+from ..util import emit
 from .base import CAP_KEYS, CAP_MOUSE, BackendError, CaptureCb, InputBackend
 
 MAGIC = 0x45444745  # "EDGE"

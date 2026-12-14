@@ -17,6 +17,7 @@ from ctypes import (POINTER, byref, c_bool, c_char_p, c_int, c_long, c_ubyte,
                     c_uint, c_ulong, c_void_p, CFUNCTYPE)
 
 from .. import events as E
+from ..util import emit
 from .base import CAP_KEYS, CAP_MOUSE, BackendError, CaptureCb, InputBackend
 
 # ---- key tables ----------------------------------------------------------

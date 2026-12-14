@@ -28,6 +28,7 @@ from . import protocol as P
 from .backends.base import InputBackend
 from .layout import Crossing, Device, Layout
 from .transport import Connection, PeerInfo, Server, connect
+from .util import emit, join_all
 
 CHUNK = 64 * 1024
 CLIP_POLL = 0.6
@@ -35,7 +36,7 @@ CTRL = "ctl"
 
 
 def log(msg: str) -> None:
-    print(f"[edgeflow] {msg}", flush=True)
+    emit(f"[edgeflow] {msg}")
 
 
 @dataclass

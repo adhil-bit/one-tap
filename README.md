@@ -162,7 +162,7 @@ alongside as `dev.edgeflow.debug`.
 python3 -m unittest discover -s tests -v
 ```
 
-56 tests: framing, HMAC pairing (including a known-answer vector shared with the
+58 tests: framing, HMAC pairing (including a known-answer vector shared with the
 Android client), layout geometry, TLS fingerprint pinning, the full two-agent
 cross-over loop, and live X11 pointer/keyboard/clipboard behaviour.
 

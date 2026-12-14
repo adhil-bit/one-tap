@@ -94,6 +94,35 @@ class TestX11(unittest.TestCase):
         self.b.xtst.XTestFakeKeyEvent(d, kc, True, 0)
         self.b.xtst.XTestFakeKeyEvent(d, kc, False, 0)
 
+    def test_clipboard_stress_two_threads(self):
+        """Guards the SIGSEGV seen when two threads shared one X connection."""
+        import threading
+        stop = threading.Event()
+        errors = []
+
+        def reader():
+            try:
+                while not stop.is_set():
+                    self.b.clipboard_get()
+                    time.sleep(0.002)
+            except Exception as exc:      # pragma: no cover
+                errors.append(exc)
+
+        t = threading.Thread(target=reader, daemon=True)
+        t.start()
+        try:
+            for i in range(40):
+                payload = f"edgeflow stress {i}".encode()
+                self.b.clipboard_set(payload)
+                got = self.b.clipboard_get()
+                if got and got != payload:
+                    errors.append(AssertionError((i, got)))
+                    break
+        finally:
+            stop.set()
+            t.join(timeout=2.0)
+        self.assertEqual(errors, [])
+
     def test_clipboard_roundtrip(self):
         payload = "edgeflow clipboard ✓".encode()
         self.b.clipboard_set(payload)
