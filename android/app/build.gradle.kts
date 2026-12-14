@@ -9,7 +9,9 @@ android {
 
     defaultConfig {
         applicationId = "dev.edgeflow"
-        minSdk = 26            // Android 8.0: dispatchGesture + accessibility overlay
+        // API 24 (Android 7.0) is enough: dispatchGesture landed in 24, the
+        // accessibility overlay in 22 and AudioTrack.Builder in 23.
+        minSdk = 24
         targetSdk = 34
         versionCode = (System.getenv("EDGEFLOW_VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("EDGEFLOW_VERSION_NAME") ?: "0.1.0"

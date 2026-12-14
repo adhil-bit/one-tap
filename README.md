@@ -27,7 +27,26 @@ link is TLS with a self-signed certificate whose fingerprint you can pin, and
 every keystroke and clipboard blob stays between those two machines. Nothing is
 uploaded, there is no telemetry, and the app works with the internet unplugged.
 
-## Install
+## Install (direct downloads, no zip)
+
+Latest builds are always attached to a Release as plain files:
+
+```
+https://github.com/adhil-bit/one-tap/releases/latest/download/edgeflow-debug.apk
+https://github.com/adhil-bit/one-tap/releases/latest/download/edgeflow_0.1.0_amd64.deb
+```
+
+- **Android 7.0+**: open the .apk on the phone, allow "install unknown apps"
+  for the browser, install. If it still refuses, an older copy signed with a
+  different key is installed - uninstall it first.
+- **Ubuntu/Debian**: `sudo apt install ./edgeflow_0.1.0_amd64.deb`
+- **Windows**: run the `.exe` (SmartScreen: More info -> Run anyway)
+- **Any OS from source**: `./bin/edgeflow info`
+
+CI artifact downloads are zips (that is how GitHub stores artifacts); the
+Release assets are the raw files.
+
+## Install from source
 
 Nothing to install, no pip packages, no compilation. Python 3.10+ only.
 

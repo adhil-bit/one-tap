@@ -13,6 +13,9 @@ gradle wrapper --gradle-version 8.7   # once, if you have no wrapper
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+Supports Android 7.0 (API 24) and newer. The APK has no native libraries, so
+it installs on any CPU.
+
 ## Run
 
 1. On the PC: `./bin/edgeflow host` — it prints a pairing code.
