@@ -71,11 +71,17 @@ class ClipboardX11:
         self.dpy = x.XOpenDisplay(None)
         if not self.dpy:
             raise RuntimeError("no X display for clipboard")
+        # Window is a 64-bit unsigned long: without an explicit restype ctypes
+        # returns a truncated int, which then crashes somewhere inside the next
+        # Xlib call (SIGSEGV, seen on the CI runners).
+        x.XDefaultRootWindow.restype = c_ulong
+        x.XDefaultRootWindow.argtypes = [c_void_p]
         self.root = x.XDefaultRootWindow(self.dpy)
         x.XCreateSimpleWindow.restype = c_ulong
         x.XCreateSimpleWindow.argtypes = [c_void_p, c_ulong, c_int, c_int, c_int,
                                           c_int, c_uint, c_ulong, c_ulong]
         self.win = x.XCreateSimpleWindow(self.dpy, self.root, -10, -10, 1, 1, 0, 0, 0)
+        x.XSelectInput.restype = c_int
         x.XSelectInput.argtypes = [c_void_p, c_ulong, c_long]
         x.XSelectInput(self.dpy, self.win, PropertyChangeMask | StructureNotifyMask)
         x.XInternAtom.restype = c_ulong

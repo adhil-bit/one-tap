@@ -73,8 +73,10 @@ jobs:
         shell: bash
         run: |
           set -e
-          VERSION="${GITHUB_REF_NAME#v}"
-          case "$VERSION" in v*|"") VERSION="0.1.0";; esac
+          # a branch name is not a version: only accept X.Y.Z (from a tag)
+          VERSION="$(echo "${GITHUB_REF_NAME#v}" | grep -Eo '^[0-9]+\.[0-9]+\.[0-9]+' || true)"
+          if [ -z "$VERSION" ]; then VERSION="0.1.0"; fi
+          echo "packaging version $VERSION"
           PKG="pkg"
           rm -rf "$PKG"
           mkdir -p "$PKG/DEBIAN" "$PKG/usr/local/bin" "$PKG/usr/share/doc/edgeflow"
@@ -107,9 +109,16 @@ jobs:
         run: |
           gh release create latest --prerelease --title "Latest edgeflow builds" \
             --notes "Rolling build from $GITHUB_SHA. Direct downloads, no zip." || true
-          for f in dist/edgeflow-${{ matrix.name }} dist/edgeflow-${{ matrix.name }}.exe dist/*.deb; do
-            [ -f "$f" ] && gh release upload latest "$f" --clobber
+          files=()
+          for f in "dist/edgeflow-${{ matrix.name }}" "dist/edgeflow-${{ matrix.name }}.exe" dist/*.deb; do
+            if [ -f "$f" ]; then files+=("$f"); fi
           done
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload latest "${files[@]}" --clobber
+            echo "uploaded: ${files[*]}"
+          else
+            echo "nothing to upload"
+          fi
 
       - name: Package
         shell: bash

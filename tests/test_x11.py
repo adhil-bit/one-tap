@@ -94,6 +94,13 @@ class TestX11(unittest.TestCase):
         self.b.xtst.XTestFakeKeyEvent(d, kc, True, 0)
         self.b.xtst.XTestFakeKeyEvent(d, kc, False, 0)
 
+    def test_clipboard_root_window_is_not_truncated(self):
+        """Guards the ctypes restype bug: 64-bit Window ids must stay 64-bit."""
+        clip = self.b._clipboard()
+        self.assertEqual(clip.root, self.b.root)
+        self.assertGreater(clip.root, 0)
+        self.assertGreater(clip.win, 0)
+
     def test_clipboard_stress_two_threads(self):
         """Guards the SIGSEGV seen when two threads shared one X connection."""
         import threading
