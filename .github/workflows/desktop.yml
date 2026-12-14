@@ -68,6 +68,18 @@ jobs:
           "$BIN" --help > /dev/null
           echo "binary works: $BIN"
 
+      - name: Build Windows installer
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc packaging\edgeflow.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item dist\edgeflow-setup.exe
+
       - name: Build .deb (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
         shell: bash
@@ -96,6 +108,20 @@ jobs:
            your own network - no account, no cloud, no telemetry.
           EOF
           sed -i 's/^          //' "$PKG/DEBIAN/control"
+          # App-menu launcher: without it the App Center shows only a greyed
+          # "Installed" button and there is no icon to click.
+          mkdir -p "$PKG/usr/share/applications"
+          cat > "$PKG/usr/share/applications/edgeflow.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=edgeflow
+          Comment=Share this PC's mouse and keyboard with your other devices
+          Exec=edgeflow host
+          Icon=input-mouse
+          Terminal=true
+          Categories=Utility;
+          EOF
+          sed -i 's/^          //' "$PKG/usr/share/applications/edgeflow.desktop"
           dpkg-deb --build --root-owner-group "$PKG" "dist/edgeflow_${VERSION}_amd64.deb"
           dpkg-deb --extract "dist/edgeflow_${VERSION}_amd64.deb" /tmp/verify
           /tmp/verify/usr/local/bin/edgeflow --help > /dev/null
@@ -110,7 +136,7 @@ jobs:
           gh release create latest --prerelease --title "Latest edgeflow builds" \
             --notes "Rolling build from $GITHUB_SHA. Direct downloads, no zip." || true
           files=()
-          for f in "dist/edgeflow-${{ matrix.name }}" "dist/edgeflow-${{ matrix.name }}.exe" dist/*.deb; do
+          for f in "dist/edgeflow-${{ matrix.name }}" "dist/edgeflow-${{ matrix.name }}.exe" dist/edgeflow-setup.exe dist/*.deb; do
             if [ -f "$f" ]; then files+=("$f"); fi
           done
           if [ ${#files[@]} -gt 0 ]; then

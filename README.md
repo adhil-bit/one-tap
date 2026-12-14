@@ -32,15 +32,20 @@ uploaded, there is no telemetry, and the app works with the internet unplugged.
 Latest builds are always attached to a Release as plain files:
 
 ```
-https://github.com/adhil-bit/one-tap/releases/latest/download/edgeflow-debug.apk
-https://github.com/adhil-bit/one-tap/releases/latest/download/edgeflow_0.1.0_amd64.deb
+https://github.com/adhil-bit/one-tap/releases/download/latest/edgeflow-release.apk
+https://github.com/adhil-bit/one-tap/releases/download/latest/edgeflow-setup.exe
+https://github.com/adhil-bit/one-tap/releases/download/latest/edgeflow_0.1.0_amd64.deb
 ```
 
-- **Android 7.0+**: open the .apk on the phone, allow "install unknown apps"
-  for the browser, install. If it still refuses, an older copy signed with a
-  different key is installed - uninstall it first.
-- **Ubuntu/Debian**: `sudo apt install ./edgeflow_0.1.0_amd64.deb`
-- **Windows**: run the `.exe` (SmartScreen: More info -> Run anyway)
+- **Android 7.0+**: open `edgeflow-release.apk` on the phone, allow "install
+  unknown apps" for the browser, install. If Play Protect says "unsafe app",
+  tap *More details -> Install anyway*. Builds before December 2026 were signed
+  with a random key: if one of those is installed, uninstall it once first.
+  After that, every new build installs over the old one.
+- **Ubuntu/Debian**: `sudo apt install ./edgeflow_0.1.0_amd64.deb`, then start
+  "edgeflow" from the app menu (or run `edgeflow host`).
+- **Windows**: run `edgeflow-setup.exe` (SmartScreen: *More info -> Run
+  anyway*). It adds edgeflow to the Start menu and opens the firewall for it.
 - **Any OS from source**: `./bin/edgeflow info`
 
 CI artifact downloads are zips (that is how GitHub stores artifacts); the
