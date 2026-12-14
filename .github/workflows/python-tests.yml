@@ -8,7 +8,7 @@ on:
 
 jobs:
   test:
-    name: Protocol + X11 backend tests
+    name: Protocol + backends
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -22,25 +22,55 @@ jobs:
       - name: Install test prerequisites
         run: |
           sudo apt-get update -qq
-          # xauth is what xvfb-run itself needs; libX11/libXtst are what the backend binds to
           sudo apt-get install -y -qq xvfb xauth libx11-6 libxtst6 libgl1
           python3 -m pip install --quiet cryptography
-          python3 -c "import cryptography, ctypes; print('cryptography', cryptography.__version__)"
-          python3 -c "import ctypes.util as u; print('libX11:', u.find_library('X11'), '| libXtst:', u.find_library('Xtst'))"
+          python3 -c "import cryptography; print('cryptography', cryptography.__version__)"
+          python3 -c "import ctypes.util as u; print('libX11', u.find_library('X11'), 'libXtst', u.find_library('Xtst'))"
+          command -v Xvfb xvfb-run xauth || true
 
-      - name: Unit tests under a virtual X server
+      - name: Tests that need no display
         run: |
           set -o pipefail
-          if command -v xvfb-run >/dev/null 2>&1; then
-            echo "running with xvfb-run"
-            xvfb-run -a --server-args="-screen 0 1920x1080x24" \
-              python3 -m unittest discover -s tests -v
-          else
-            echo "xvfb-run unavailable; X11 tests will be skipped"
-            python3 -m unittest discover -s tests -v
-          fi
+          python3 -m unittest discover -s tests -p "test_core.py" -v 2>&1 | tee core.log
+          python3 -m unittest discover -s tests -p "test_transport.py" -v 2>&1 | tee -a core.log
+          python3 -m unittest discover -s tests -p "test_agent.py" -v 2>&1 | tee -a core.log
+          python3 -m unittest discover -s tests -p "test_audio.py" -v 2>&1 | tee -a core.log
+
+      - name: X11 backend tests under a virtual X server
+        run: |
+          set -o pipefail
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            python3 -m unittest discover -s tests -p "test_x11.py" -v 2>&1 | tee x11.log
 
       - name: CLI smoke test
         run: |
           ./bin/edgeflow info
           ./bin/edgeflow code --new
+
+      # Logs are not downloadable without admin rights, so on failure the tail of
+      # each log is surfaced as a check-run annotation, which is readable.
+      - name: Surface failures as annotations
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+          for name in ("core.log", "x11.log"):
+              if not os.path.exists(name):
+                  continue
+              text = open(name, errors="replace").read()
+              interesting = [l for l in text.splitlines()
+                             if ("FAIL" in l or "ERROR" in l or "Error" in l
+                                 or "assert" in l.lower())][-12:]
+              detail = " | ".join(i[:160] for i in (interesting or text.splitlines()[-8:]))
+              print(f"::error title={name}::{detail}"[:4000])
+          PY
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: |
+            core.log
+            x11.log
+          if-no-files-found: warn

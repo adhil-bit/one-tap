@@ -1,0 +1,105 @@
+name: desktop-builds
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+            exe: ""
+          - os: windows-latest
+            name: windows-x86_64
+            exe: ".exe"
+          - os: macos-latest
+            name: macos-arm64
+            exe: ""
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          python -m pip install --quiet --upgrade pip
+          python -m pip install --quiet pyinstaller cryptography
+          python -c "import PyInstaller, cryptography; print('PyInstaller', PyInstaller.__version__)"
+
+      - name: Tests that run on every OS
+        shell: bash
+        run: |
+          for m in test_core test_transport test_agent test_audio; do
+            echo "::group::$m"
+            python -m unittest discover -s tests -p "$m.py" -v
+            echo "::endgroup::"
+          done
+
+      - name: Build standalone binary
+        shell: bash
+        run: |
+          python -m PyInstaller --onefile --noconfirm --clean \
+            --name "edgeflow-${{ matrix.name }}" packaging/entry.py
+          ls -l dist
+
+      - name: Smoke test the binary
+        shell: bash
+        run: |
+          BIN="dist/edgeflow-${{ matrix.name }}${{ matrix.exe }}"
+          "$BIN" info
+          "$BIN" code --new
+          "$BIN" --help > /dev/null
+          echo "binary works: $BIN"
+
+      - name: Package
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, zipfile, glob
+          name = os.environ["ART_NAME"]
+          readme = "README.md"
+          with zipfile.ZipFile(f"dist/{name}.zip", "w", zipfile.ZIP_DEFLATED) as z:
+              for path in glob.glob("dist/*"):
+                  if path.endswith(".zip"):
+                      continue
+                  z.write(path, os.path.basename(path))
+              z.write(readme, "README.md")
+          print("packaged", f"dist/{name}.zip")
+          PY
+        env:
+          ART_NAME: edgeflow-${{ matrix.name }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: edgeflow-${{ matrix.name }}
+          path: dist/edgeflow-${{ matrix.name }}.zip
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/edgeflow-${{ matrix.name }}.zip" \
+            --title "edgeflow $GITHUB_REF_NAME" \
+            --notes "Desktop binaries and APK built from $GITHUB_SHA." \
+            || gh release upload "$GITHUB_REF_NAME" "dist/edgeflow-${{ matrix.name }}.zip" --clobber

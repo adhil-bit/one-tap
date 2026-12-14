@@ -22,6 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from . import audio as A
 from . import events as E
 from . import protocol as P
 from .backends.base import InputBackend
@@ -79,6 +80,12 @@ class Agent:
         self.on_status = None
         # peer name -> edge, from config: {"right": "Pixel"} reversed
         self.preferred = {v.lower(): k for k, v in (preferred_edges or {}).items()}
+        # speaker sharing
+        self.audio_tx: A.AudioSender | None = None
+        self.audio_rx: A.AudioReceiver | None = None
+        self.audio_port = 0
+        self.clock = A.ClockSync()
+        self._tsync_thread: threading.Thread | None = None
 
     # ---------------------------------------------------------------- host
     def start_host(self, layout: Layout) -> int:
@@ -96,6 +103,13 @@ class Agent:
         self._start_clip_watch(broadcast=self._broadcast_clip)
         return port
 
+    def _peer_addr(self, conn: Connection) -> tuple[str, int]:
+        try:
+            host = conn.sock.getpeername()[0]
+        except OSError:
+            host = "127.0.0.1"
+        return host, self.audio_port
+
     def _peer_joined(self, conn: Connection) -> None:
         side = self._pick_side(conn.peer)
         dev = Device(conn.peer.id, conn.peer.name, conn.peer.w or 1080,
@@ -106,6 +120,14 @@ class Agent:
             f"{dev.w}x{dev.h}) on the {side} edge")
         conn.send(CTRL, {"action": "layout", "w": self.layout.host_w,
                          "h": self.layout.host_h, "side": side})
+        if self.audio_tx is not None:
+            target = self._peer_addr(conn)
+            if target not in self.audio_tx.targets:
+                self.audio_tx.targets.append(target)
+            conn.send(CTRL, {"action": "audio", "port": self.audio_port,
+                             "rate": self.audio_tx.rate,
+                             "channels": self.audio_tx.channels,
+                             "device": conn.peer.name})
         if self.on_status:
             self.on_status(self.status())
 
@@ -221,6 +243,12 @@ class Agent:
             self._file_chunk(msg)
         elif msg.type == P.FILE_DONE:
             self._file_end(msg)
+        elif msg.type == CTRL and msg.get("action") == "tsync_ack":
+            try:
+                self.clock.add(float(msg["t1"]), float(msg["t2"]), float(msg["t3"]),
+                               time.monotonic())
+            except (KeyError, TypeError, ValueError):
+                pass
         elif msg.type == CTRL and msg.get("action") == "input":
             # a peer driving us (phone -> PC)
             try:
@@ -255,6 +283,13 @@ class Agent:
             elif action == "leave":
                 self._driving = False
                 log("host pointer left this screen")
+            elif action == "tsync":
+                t2 = time.monotonic()
+                conn.send(CTRL, {"action": "tsync_ack", "t1": msg.get("t1", 0.0),
+                                 "t2": t2, "t3": time.monotonic()})
+            elif action == "audio":
+                log(f"host audio stream on UDP port {msg.get('port')} "
+                    f"({msg.get('rate')} Hz, {msg.get('channels')} ch)")
             elif action == "layout":
                 log(f"host screen {msg.get('w')}x{msg.get('h')}, "
                     f"I am on its {msg.get('side')} edge")
@@ -266,6 +301,59 @@ class Agent:
             self._file_chunk(msg)
         elif msg.type == P.FILE_DONE:
             self._file_end(msg)
+
+    # --------------------------------------------------------------- audio
+    def enable_audio(self, port: int | None = None, device: str | None = None,
+                     target_ms: int = A.DEFAULT_TARGET_MS,
+                     capture_cmd: list[str] | None = None,
+                     sink=None) -> bool:
+        """Start sharing speakers: host captures+sends, peer receives+plays."""
+        self.audio_port = port or (self.port + 1)
+        if self.layout is not None or self.server is not None:
+            self.audio_tx = A.AudioSender([], device=device, capture_cmd=capture_cmd)
+            if not self.audio_tx.start():
+                log("audio: no capture tool found (pw-record / parec / ffmpeg). "
+                    "Install one to share speakers.")
+                self.audio_tx = None
+                return False
+            log(f"audio: capturing and sending to UDP port {self.audio_port}")
+            self._start_tsync()
+            return True
+        try:
+            self.audio_rx = A.AudioReceiver(self.audio_port, target_ms=target_ms,
+                                            sink=sink)
+        except OSError as exc:
+            log(f"audio: cannot bind UDP {self.audio_port}: {exc}")
+            self.audio_rx = None
+            return False
+        self.audio_rx.start()
+        log(f"audio: listening on UDP port {self.audio_port}")
+        return True
+
+    def _start_tsync(self) -> None:
+        """Periodically estimate the clock offset to each peer."""
+        def loop():
+            while not self._clip_stop.is_set():
+                t1 = time.monotonic()
+                for conn in list(self.peers.by_id.values()):
+                    conn.send(CTRL, {"action": "tsync", "t1": t1})
+                time.sleep(2.0)
+        self._tsync_thread = threading.Thread(target=loop, name="ef-tsync", daemon=True)
+        self._tsync_thread.start()
+
+    def audio_stats(self) -> dict:
+        out: dict = {"port": self.audio_port, "role": "sender" if self.audio_tx else
+                     ("receiver" if self.audio_rx else "off")}
+        if self.audio_tx is not None:
+            out.update({"frames_sent": self.audio_tx.sent,
+                        "targets": list(self.audio_tx.targets),
+                        "rate": self.audio_tx.rate,
+                        "channels": self.audio_tx.channels})
+            out["clock_offset_ms"] = round(self.clock.offset * 1000, 2)
+            out["clock_delay_ms"] = round(self.clock.delay * 1000, 2)
+        if self.audio_rx is not None:
+            out.update(self.audio_rx.stats())
+        return out
 
     # ------------------------------------------------------------ clipboard
     def _start_clip_watch(self, broadcast) -> None:
@@ -361,11 +449,16 @@ class Agent:
                        "w": c.peer.w, "h": c.peer.h}
                       for c in self.peers.by_id.values()],
             "remote": self.remote.peer.name if self.remote else None,
+            "audio": self.audio_stats(),
             "layout": self.layout.to_dict() if self.layout else None,
         }
 
     def stop(self) -> None:
         self._clip_stop.set()
+        if self.audio_tx is not None:
+            self.audio_tx.stop()
+        if self.audio_rx is not None:
+            self.audio_rx.stop()
         self.backend.release_input()
         self.backend.stop_capture()
         for conn in list(self.peers.by_id.values()):

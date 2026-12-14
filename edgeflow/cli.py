@@ -15,6 +15,7 @@ import platform
 import sys
 import time
 
+from . import audio as A
 from . import config, protocol
 from .agent import Agent, log
 from .backends import BackendError, get_backend
@@ -45,6 +46,10 @@ def cmd_host(args, cfg) -> int:
                   preferred_edges=cfg.get("edges", {}))
     agent.start_host(layout)
     log(f"screen {layout.host_w}x{layout.host_h}, backend {backend.name}")
+    if args.audio:
+        agent.enable_audio(device=args.audio_device, target_ms=args.audio_buffer)
+        if agent.audio_tx is not None:
+            log(f"speakers shared: pull it in on a peer with --audio")
     log("point at a device edge to hand over the mouse; Ctrl+C to stop")
     try:
         while True:
@@ -63,6 +68,8 @@ def cmd_join(args, cfg) -> int:
     code = args.code or cfg["code"]
     agent = Agent(me, backend, code, port=args.port, use_tls=not args.no_tls)
     agent.join(args.host, port=args.port, expected_fp=args.fingerprint)
+    if args.audio:
+        agent.enable_audio(target_ms=args.audio_buffer)
     log("driven by the host; Ctrl+C to stop")
     try:
         while True:
@@ -100,6 +107,8 @@ def cmd_info(args, cfg) -> int:
         out["screen"] = list(backend.screen_size())
         out["capabilities"] = list(backend.capabilities)
         backend.close()
+        out["audio_capture"] = A.capture_command()
+        out["audio_player"] = A.play_command()
     except BackendError as exc:
         out["backend_error"] = str(exc)
     print(json.dumps(out, indent=2))
@@ -124,6 +133,31 @@ def cmd_send(args, cfg) -> int:
     return 0
 
 
+def cmd_audio_test(args, cfg) -> int:
+    """Send a known tone to a listening peer, to prove the audio path works."""
+    import socket as _socket
+    import time as _time
+
+    port = args.port + 1
+    sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+    sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_SNDBUF, 1 << 20)
+    packets = A.sine_frames(A.DEFAULT_RATE, A.DEFAULT_CHANNELS, freq=args.freq,
+                            frames=int(args.seconds * 1000 / A.FRAME_MS))
+    log(f"streaming {args.seconds:.1f}s of {args.freq:.0f} Hz to "
+        f"{args.host}:{port} (UDP)")
+    start = _time.monotonic()
+    try:
+        for i, pkt in enumerate(packets):
+            sock.sendto(pkt.pack(), (args.host, port))
+            delay = start + (i + 1) * A.FRAME_MS / 1000.0 - _time.monotonic()
+            if delay > 0:
+                _time.sleep(delay)
+    finally:
+        sock.close()
+    log("done")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="edgeflow",
                                 description="One mouse and keyboard across your devices.")
@@ -136,6 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--backend", default="auto")
     h.add_argument("--no-tls", action="store_true")
     h.add_argument("--cooldown", type=float, default=0.35)
+    h.add_argument("--audio", action="store_true",
+                   help="also share this machine's speaker output with peers")
+    h.add_argument("--audio-device", default=None,
+                   help="monitor source, e.g. alsa_output.pci...monitor")
+    h.add_argument("--audio-buffer", type=int, default=A.DEFAULT_TARGET_MS,
+                   help="jitter buffer in ms (default 80)")
     h.set_defaults(func=cmd_host)
 
     j = sub.add_parser("join", help="be driven by a host")
@@ -146,6 +186,9 @@ def build_parser() -> argparse.ArgumentParser:
     j.add_argument("--no-tls", action="store_true")
     j.add_argument("--fingerprint", default=None,
                    help="expected host certificate fingerprint")
+    j.add_argument("--audio", action="store_true",
+                   help="play the host's audio on this device")
+    j.add_argument("--audio-buffer", type=int, default=A.DEFAULT_TARGET_MS)
     j.set_defaults(func=cmd_join)
 
     c = sub.add_parser("code", help="show or rotate the pairing code")
@@ -164,6 +207,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-tls", action="store_true")
     s.add_argument("--fingerprint", default=None)
     s.set_defaults(func=cmd_send)
+
+    at = sub.add_parser("audio-test", help="send a test tone to a peer's speakers")
+    at.add_argument("host")
+    at.add_argument("--port", type=int, default=config.DEFAULTS["port"])
+    at.add_argument("--seconds", type=float, default=2.0)
+    at.add_argument("--freq", type=float, default=440.0)
+    at.set_defaults(func=cmd_audio_test)
     return p
 
 

@@ -22,6 +22,9 @@ class MainActivity : Activity() {
     private lateinit var codeField: EditText
     private lateinit var connectBtn: Button
     private var client: NetClient? = null
+    private var audio: AudioReceiver? = null
+    private var audioWanted = false
+    private lateinit var audioBtn: Button
     private val ui = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,9 +59,18 @@ class MainActivity : Activity() {
             textSize = 12f
             setTextIsSelectable(true)
         }
+        audioBtn = Button(this).apply {
+            text = "Speaker sync: off"
+            setOnClickListener {
+                audioWanted = !audioWanted
+                text = if (audioWanted) "Speaker sync: on" else "Speaker sync: off"
+                if (audioWanted) startAudio() else stopAudio()
+            }
+        }
         root.addView(hostField)
         root.addView(codeField)
         root.addView(connectBtn)
+        root.addView(audioBtn)
         root.addView(ScrollView(this).apply { addView(logView) },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -105,7 +117,10 @@ class MainActivity : Activity() {
         Thread({
             try {
                 c.connect()
-                ui.post { log("paired with host") }
+                ui.post {
+                    log("paired with host")
+                    if (audioWanted) startAudio()
+                }
             } catch (e: Exception) {
                 ui.post {
                     log("failed: ${e.message}")
@@ -151,11 +166,27 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun startAudio() {
+        if (audio != null) return
+        audio = AudioReceiver(47822) { line -> log(line) }
+        if (audio?.start() != true) {
+            audio = null
+            audioWanted = false
+            audioBtn.text = "Speaker sync: off"
+        }
+    }
+
+    private fun stopAudio() {
+        audio?.stop()
+        audio = null
+    }
+
     private fun log(line: String) {
         ui.post { logView.append("$line\n") }
     }
 
     override fun onDestroy() {
+        stopAudio()
         client?.close("activity closed")
         super.onDestroy()
     }

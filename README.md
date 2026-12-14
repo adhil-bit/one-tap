@@ -83,19 +83,53 @@ Edge assignment is remembered per peer name in
 | Keyboard capture | grab, tested here | WH_KEYBOARD_LL, not run | CGEventTap, not run | n/a |
 | Clipboard | tested here (X selection) | Win32 clipboard, not run | pbcopy/pbpaste, not run | clipboard write, not built |
 | File transfer | tested end-to-end | same code | same code | not built |
+| Speaker sync | tested (50/50 frames, 0 loss) | WASAPI-via-ffmpeg, not run | BlackHole-via-ffmpeg, not run | AudioTrack code written, not built |
 
 "tested here" means executed on Ubuntu 24.04 with XWayland during this build:
 pointer warping, edge detection, the cross-over, key forwarding, and the
 clipboard were all exercised by `tests/`.
+
+## Speaker sync (the PC's audio on a phone, tablet or second PC)
+
+```bash
+./bin/edgeflow host --audio                    # share this machine's audio
+./bin/edgeflow join 192.168.1.20 --audio       # play it on this device
+./bin/edgeflow audio-test 192.168.1.20         # 440 Hz tone, proves the path
+```
+
+How it works: the host captures its own output (PipeWire/PulseAudio monitor on
+Linux, WASAPI loopback on Windows, BlackHole on macOS), cuts it into 20 ms PCM
+frames and sends them over UDP (`port + 1`). The peer holds them in a jitter
+buffer paced by a clock and plays them; a `ClockSync` (NTP-style `t1..t4` over
+the control link) keeps the estimate honest as the two clocks drift.
+
+Honest expectations:
+
+| Situation | What you get |
+|---|---|
+| LAN, wired, 80 ms buffer | ~90-120 ms glass-to-glass, clean |
+| Wi-Fi, 80 ms buffer | add 20-40 ms, occasional 1-frame concealment |
+| Several peers at once | aligned to the same host clock, within a few ms of each other |
+| Remote video lip-sync | **not** covered — the picture would need the same delay |
+
+No codec on purpose: 48 kHz stereo s16 is 1.54 Mbit/s, which a LAN carries
+easily. Opus would cut that ~10× and save ~10 ms, at the cost of a native
+dependency. `--audio-buffer 40` halves the latency if your network is clean.
+
+Measured on this machine: 50 frames sent, 50 played, 0 lost, pacing exact.
 
 ## Build the APK in CI (no Android SDK needed locally)
 
 Two workflows ship in `.github/workflows/`:
 
 | Workflow | What it does |
-|---|---|
+|---|---|---|
 | `android-apk` | generates the Gradle wrapper, builds `debug` + `release` APKs, uploads both as artifacts; on a `v*` tag it also attaches them to a GitHub Release |
-| `python-tests` | runs the 38 protocol/agent tests under `xvfb-run`, so the real X11 backend is exercised, then smoke-tests the CLI |
+| `desktop-builds` | matrix over **ubuntu-latest / windows-latest / macos-latest**: runs the cross-platform tests, builds a PyInstaller one-file binary (`edgeflow-linux-x86_64`, `edgeflow-windows-x86_64.exe`, `edgeflow-macos-arm64`), smoke-tests it, zips and uploads it per OS |
+| `python-tests` | core, transport, agent and audio tests, then the X11 backend under `xvfb-run`; on failure the log tail is posted as annotations |
+
+Every artifact is also attached to the GitHub Release when you push a `v*` tag,
+so one tag ships the APK plus all three desktop binaries.
 
 Push and open the **Actions** tab → *android-apk* → download
 `edgeflow-debug-apk`. Or run it by hand: *Run workflow*.
@@ -128,7 +162,7 @@ alongside as `dev.edgeflow.debug`.
 python3 -m unittest discover -s tests -v
 ```
 
-38 tests: framing, HMAC pairing (including a known-answer vector shared with the
+56 tests: framing, HMAC pairing (including a known-answer vector shared with the
 Android client), layout geometry, TLS fingerprint pinning, the full two-agent
 cross-over loop, and live X11 pointer/keyboard/clipboard behaviour.
 
