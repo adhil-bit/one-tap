@@ -156,6 +156,22 @@ class X11Backend(InputBackend):
         x.XKeysymToKeycode.restype = c_ubyte
         x.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
         x.XFree.argtypes = [c_void_p]
+        # Every call that takes the Display* must be typed up front. An untyped
+        # call passes the 64-bit pointer as a 32-bit C int and Xlib segfaults;
+        # XGrabKeyboard used to be typed only inside grab_keys(), so calling
+        # grab_input() first crashed (CI: test_keyboard_grab_captures_keys).
+        x.XGrabKeyboard.argtypes = [c_void_p, c_ulong, c_bool, c_int, c_int, c_ulong]
+        x.XGrabKeyboard.restype = c_int
+        x.XUngrabKeyboard.argtypes = [c_void_p, c_ulong]
+        x.XGrabPointer.argtypes = [c_void_p, c_ulong, c_bool, c_uint, c_int, c_int,
+                                   c_ulong, c_ulong, c_ulong]
+        x.XGrabPointer.restype = c_int
+        x.XUngrabPointer.argtypes = [c_void_p, c_ulong]
+        x.XSelectInput.argtypes = [c_void_p, c_ulong, c_long]
+        x.XPending.argtypes = [c_void_p]
+        x.XPending.restype = c_int
+        x.XNextEvent.argtypes = [c_void_p, c_void_p]
+        x.XCloseDisplay.argtypes = [c_void_p]
         # Swallow non-fatal X protocol errors instead of letting Xlib exit(1).
         self._errcb = CFUNCTYPE(c_int, c_void_p, c_void_p)(self._on_x_error)
         x.XSetErrorHandler.argtypes = [CFUNCTYPE(c_int, c_void_p, c_void_p)]
