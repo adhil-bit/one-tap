@@ -17,7 +17,10 @@ android {
 
     // A release build is signed with the CI keystore when one is supplied, and
     // falls back to the debug key so `assembleRelease` always produces an APK.
-    val keystorePath = System.getenv("EDGEFLOW_KEYSTORE")
+    // An unset OR empty variable means "no release keystore": GitHub Actions
+    // passes "" for a missing step output, which used to create a signing
+    // config pointing at an empty path and broke assembleRelease.
+    val keystorePath = System.getenv("EDGEFLOW_KEYSTORE")?.takeIf { it.isNotBlank() }
     signingConfigs {
         if (keystorePath != null) {
             create("release") {
