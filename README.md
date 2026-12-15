@@ -76,6 +76,48 @@ another PC's mouse* tab.
 
 Phones and tablets connect to a normal host - no `--no-tls` needed.
 
+### On the phone or tablet
+
+1. Turn on **Accessibility -> edgeflow** (the app's *Finish setting up* card
+   walks through it, plus background running and notifications).
+2. Your PC appears under **PCs on this Wi-Fi** - tap it and type the code, or
+   tap **Scan QR code** and point at the PC window. The phone's own camera
+   also opens edgeflow from that QR code.
+3. Tap the side of the PC screen the device sits on. Push the mouse off that
+   edge.
+
+edgeflow keeps running in the background with a notification (*Return cursor*,
+*Disconnect*) and reconnects by itself.
+
+### Shortcuts
+
+| On the PC (Ctrl+Alt+...) | |
+|---|---|
+| Backspace | bring the mouse back to this PC |
+| 1 - 9 | jump to device 1-9 (again: come back) |
+| S | screenshot of the phone, saved on the PC |
+| V | copy the code from the last phone notification |
+| D | floating drop zone for sending files |
+
+While the mouse is on the phone: Esc back, Win home, Alt+Tab recent apps,
+Alt+Up/Down volume, Alt+Shift+Up/Down brightness, PrintScreen screenshot,
+Ctrl+A/C/X/V editing, right-click back. Hold the right button and draw for
+gestures: left back, up/down scroll, up-right recent apps, down-right home,
+up-then-down refresh.
+
+### Files, clipboard, notifications
+
+* PC -> phone: *Choose files* or drop files on the window / floating zone.
+  They land in the phone's Downloads/edgeflow.
+* Phone -> PC: *Send files* in the app, **Share -> edgeflow** anywhere, or
+  select text -> ⋮ -> **edgeflow to PC** (goes to the PC clipboard).
+* Turn on *Send notifications to PC* to see phone notifications as toasts on
+  the PC, copy verification codes and reply.
+
+Discovery uses UDP port 47820, the link TCP 47821 (audio UDP 47822). The
+Windows installer opens the firewall; on Ubuntu with ufw active:
+`sudo ufw allow 47820:47822/udp && sudo ufw allow 47821/tcp`.
+
 ### Command line
 
 On the machine with the mouse and keyboard:
