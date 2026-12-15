@@ -483,6 +483,8 @@ class Agent:
         if mode not in S.MODES:
             return
         self.screen_mode = mode
+        if self.internet is not None:      # also for the next internet viewer
+            self.internet.bridge_send({"t": "mode", "mode": mode})
         for sess in list(self.screens.values()):
             if mode == "off":
                 sess.conn.send(CTRL, {"action": "screen_error",

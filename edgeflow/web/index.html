@@ -123,6 +123,8 @@ function signalFromParam(s) {
 }
 const SIGNAL = signalFromParam(P.get("signal")) || EF.DEFAULT_SIGNAL;
 const ICE = P.get("ice") === "none" ? [] : EF.DEFAULT_ICE;
+const NTFY = P.get("ntfy") || EF.DEFAULT_NTFY;
+const VIA = (P.get("via") || "peerjs,ntfy").split(",");
 const TOUCH = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
 
 $("pcid").value = EF.prettyId(P.get("id") || store.get("id"));
@@ -130,7 +132,8 @@ $("code").value = P.get("code") || store.get("code");
 $("remember").checked = store.get("forget") !== "1";
 
 // ------------------------------------------------------------- connecting
-let sig = null, pc = null, dc = null, timer = null, pcName = "", viewOnly = false, live = false;
+let sig = null, nt = null, pc = null, dc = null, timer = null, pcName = "", viewOnly = false, live = false;
+let answered = false, expired = false, runId = 0;
 let cursor = { x: -1, y: -1 }, lastTry = null;
 
 function say(text, kind) { const m = $("msg"); m.textContent = text || ""; m.className = kind || ""; }
@@ -154,6 +157,8 @@ async function start() {
   else { store.set("id", id); store.set("code", ""); store.set("forget", "1"); }
   lastTry = { id, code };
   cleanup();
+  const run = ++runId;                 // callbacks of an older attempt do nothing
+  const stale = () => run !== runId;
   $("go").disabled = true;
   say("Finding your PC…", "busy");
   $("banner").style.display = "none";
@@ -164,7 +169,8 @@ async function start() {
   dc = pc.createDataChannel("input", { ordered: true });
   dc.onmessage = (e) => onData(e.data);
   dc.onopen = () => { if (!live) goLive(); };
-  pc.ontrack = (e) => { $("video").srcObject = e.streams[0] || new MediaStream([e.track]); };
+  pc.ontrack = (e) => {
+    if (stale()) return; $("video").srcObject = e.streams[0] || new MediaStream([e.track]); };
   pc.onconnectionstatechange = async () => {
     const st = pc && pc.connectionState;
     if (st === "connected") {
@@ -184,38 +190,70 @@ async function start() {
   const offer = pc.localDescription.sdp;
   const proof = EF.proof(key, "edgeflow-web-offer:", offer);
   const me = EF.randomId("efv-");
+  const myTopic = EF.randomId("edgeflow-v-");
+  const payload = { ef: 1, sdp: offer, proof, name: deviceName(), w: screen.width, h: screen.height };
+  answered = false; expired = false;
 
-  sig = new EF.Signal(SIGNAL, me, {
-    onopen: () => {
-      sigLog.push("open as " + me);
-      sig.send("OFFER", EF.peerId(id), { ef: 1, sdp: offer, proof, name: deviceName(),
-                                        w: screen.width, h: screen.height });
-      say("Asking the PC…", "busy");
-    },
-    onmessage: async (m) => {
-      sigLog.push(`${m.type} from ${m.src || "?"}`);
-      if (m.type === "EXPIRE") return fail("PC not found", "No PC with that ID is online. Is edgeflow running " +
-                                        "with Internet access on?");
-      if (m.type !== "ANSWER" || !m.payload || m.payload.ef !== 1) return;
+  // the two sides are introduced through two free services at once; the
+  // first valid answer wins (either one can be down or slow)
+  const onAnswer = async (m, via) => {
+      if (stale()) return;
+      sigLog.push(`${via}: ${m.type} from ${m.src || "?"}`);
+      if (m.type === "EXPIRE") { expired = true; return; }
+      if (m.type !== "ANSWER" || !m.payload || m.payload.ef !== 1 || answered) return;
       const a = m.payload;
       if (a.error) return fail("Not connected", a.error);
       if (!EF.same(EF.proof(key, "edgeflow-web-answer:", a.sdp + ":" + proof), a.proof)) {
         return fail("Not connected", "That PC couldn't prove it has this pairing code.");
       }
+      answered = true;
       clearTimeout(timer);
       pcName = String(a.name || "your PC");
       viewOnly = a.mode === "view";
       say("Connecting to " + pcName + "…", "busy");
       await pc.setRemoteDescription({ type: "answer", sdp: a.sdp });
       timer = setTimeout(() => { if (!live) fail("Couldn't reach the PC",
-        "The PC answered but no connection could be made. Add a relay on the PC (Settings → Internet access)."); }, 25000);
-    },
-    onerror: (msg) => fail("Can't reach the internet service", msg),
-    onclose: (wasOpen) => { if (!wasOpen && !live) fail("Can't reach the internet service",
-                                                        "Check this device's internet connection."); },
-  });
-  timer = setTimeout(() => { if (!live) fail("No answer", "No answer from that PC. Check the ID and that " +
-                                            "edgeflow is running there with Internet access on."); }, 20000);
+        "The PC answered but no connection could be made. Add a relay on the PC (Relay link on its " +
+        "Internet access card)."); }, 25000);
+  };
+  let reached = 0, down = 0;
+  const lost = () => { if (stale()) return; if (++down >= VIA.length && !answered && !live)
+    fail("Can't reach the internet", "Check this device's internet connection."); };
+  if (VIA.includes("peerjs")) {
+    sig = new EF.Signal(SIGNAL, me, {
+      onopen: () => {
+        if (stale()) return;
+        sigLog.push("peerjs: open as " + me);
+        sig.send("OFFER", EF.peerId(id), payload);
+        reached++; if (!answered) say("Asking the PC…", "busy");
+      },
+      onmessage: (m) => onAnswer(m, "peerjs"),
+      onerror: (msg) => sigLog.push("peerjs error: " + msg),
+      onclose: (wasOpen) => { if (!wasOpen) lost(); },
+    });
+  }
+  if (VIA.includes("ntfy")) {
+    nt = new EF.Ntfy(NTFY, myTopic, {
+      onopen: async () => {
+        if (nt.sent) return;
+        nt.sent = true;
+        sigLog.push("ntfy: open as " + myTopic);
+        const ok = await nt.publish(EF.topic(id), { type: "OFFER", src: myTopic, payload });
+        if (stale()) return;
+        sigLog.push("ntfy: offer sent " + ok);
+        reached++; if (!answered) say("Asking the PC…", "busy");
+      },
+      onmessage: (m) => onAnswer(m, "ntfy"),
+      onclose: (wasOpen) => { if (!wasOpen && !nt.sent) lost(); },
+    });
+  }
+  timer = setTimeout(() => {
+    if (stale() || live || answered) return;
+    if (expired) fail("PC not found", "No PC with that ID is online. Is edgeflow running there with " +
+                                      "Internet access on?");
+    else fail("No answer", "No answer from that PC. Check the ID and that edgeflow is running there " +
+                           "with Internet access on.");
+  }, 15000);
 }
 
 let route = "";
@@ -224,6 +262,7 @@ function goLive() {
   live = true;
   clearTimeout(timer);
   if (sig) { sig.close(); sig = null; }          // the introduction is done
+  if (nt) { nt.close(); nt = null; }
   $("go").disabled = false;
   say("");
   $("connect").style.display = "none";
@@ -255,8 +294,10 @@ function fail(title, text) {
 }
 
 function cleanup(keepView) {
+  runId++;
   clearTimeout(timer);
   if (sig) { try { sig.close(); } catch (_) {} sig = null; }
+  if (nt) { try { nt.close(); } catch (_) {} nt = null; }
   if (dc) { try { dc.close(); } catch (_) {} dc = null; }
   if (pc) { try { pc.close(); } catch (_) {} pc = null; }
   if (!keepView) { live = false; $("video").srcObject = null; }
@@ -570,6 +611,9 @@ $("bFull").addEventListener("click", () => {
 });
 addEventListener("resize", applyZoom);
 if (!document.documentElement.requestFullscreen) $("bFull").style.display = "none";
+
+// leaving the page ends the session at once (the PC frees its slot)
+addEventListener("pagehide", () => { releaseAll(); cleanup(); });
 
 // tests and app links can connect straight away
 if (P.get("auto") === "1" && EF.cleanId($("pcid").value) && $("code").value) start();

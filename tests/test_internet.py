@@ -27,7 +27,7 @@ from edgeflow.agent import Agent  # noqa: E402
 from edgeflow.backends.base import FakeBackend  # noqa: E402
 from edgeflow.layout import Layout  # noqa: E402
 from edgeflow.transport import PeerInfo  # noqa: E402
-from peerjs_mock import MockPeerServer  # noqa: E402
+from peerjs_mock import MockNtfy, MockPeerServer  # noqa: E402
 
 CHROME = os.environ.get("EDGEFLOW_BROWSER") or I.find_browser()
 try:
@@ -193,6 +193,7 @@ class TestInternetEndToEnd(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="ef-inet-")
         os.environ["HOME"] = cls.tmp                     # own browser profile
         cls.sig = MockPeerServer().start()
+        cls.ntfy = MockNtfy().start()
         cls.be = FakeBackend(1920, 1080)
         cls.agent = Agent(PeerInfo("h", "ubuntu-laptop", "linux", 1920, 1080), cls.be, CODE,
                           port=0, cert_dir=cls.tmp)
@@ -200,7 +201,8 @@ class TestInternetEndToEnd(unittest.TestCase):
         cls.agent._start_clip_watch = lambda broadcast: None
         cls.agent.start_host(Layout(1920, 1080))
         cls.host = cls.agent.start_internet(
-            {"internet_id": PC_ID, "internet_stun": False},
+            {"internet_id": PC_ID, "internet_stun": False,
+             "ntfy_url": f"http://127.0.0.1:{cls.ntfy.port}"},
             signal={"host": "127.0.0.1", "port": cls.sig.port, "path": "/", "secure": False,
                     "key": "peerjs"})
         assert wait_for(lambda: cls.host.state == "online", 30), (cls.host.state, cls.host.message)
@@ -214,18 +216,20 @@ class TestInternetEndToEnd(unittest.TestCase):
         cls.pw.stop()
         cls.agent.stop()
         cls.sig.stop()
+        cls.ntfy.stop()
 
     def setUp(self):
         self.agent.set_screen_mode("control")
         self.be.injected.clear()
 
-    def open(self, code=CODE, pc_id=PC_ID, touch=False):
+    def open(self, code=CODE, pc_id=PC_ID, touch=False, via="peerjs,ntfy"):
         ctx = self.browser.new_context(viewport={"width": 1280, "height": 720}, has_touch=touch,
                                        is_mobile=touch)
         pg = ctx.new_page()
         self.addCleanup(ctx.close)
         pg.goto(f"file://{I.WEB_DIR}/index.html#id={pc_id}&code={code}"
-                f"&signal=ws://127.0.0.1:{self.sig.port}&ice=none&auto=1")
+                f"&signal=ws://127.0.0.1:{self.sig.port}&ntfy=http://127.0.0.1:{self.ntfy.port}"
+                f"&via={via}&ice=none&auto=1")
         return pg
 
     def live(self, pg):
@@ -273,6 +277,29 @@ class TestInternetEndToEnd(unittest.TestCase):
                 changedTouches: [t], bubbles: true, cancelable: true})), 800);
         }""")
         self.assertTrue(wait_for(lambda: any(e.kind == "b" and e.btn == 3 for e in self.be.injected), 4))
+
+    def test_each_introduction_service_works_alone(self):
+        """PeerJS or ntfy.sh can be down: either one is enough."""
+        for via in ("peerjs", "ntfy"):
+            pg = self.open(via=via)
+            self.live(pg)
+            log = pg.evaluate("window.__ef.sigLog")
+            self.assertTrue(all(l.startswith(via) for l in log), log)
+            pg.close()          # leaving the page frees the PC's slot at once
+            self.assertTrue(wait_for(lambda: not self.agent.screen_viewers(), 8),
+                            self.agent.screen_viewers())
+        # the ntfy messages fit its 4 kB limit
+        sizes = [len(b) for _t, b in self.ntfy.published]
+        self.assertTrue(sizes and max(sizes) < 4096, sizes)
+
+    def test_offer_sent_both_ways_is_answered_once(self):
+        n0 = len([m for m in self.sig.log if m["type"] == "ANSWER"])
+        k0 = len(self.ntfy.published)
+        pg = self.open()
+        self.live(pg)
+        answers = len([m for m in self.sig.log if m["type"] == "ANSWER"]) - n0
+        ntfy_answers = len([t for t, _b in self.ntfy.published[k0:] if t.startswith("edgeflow-v-")])
+        self.assertEqual(answers + ntfy_answers, 1)
 
     def test_view_only_ignores_input(self):
         self.agent.set_screen_mode("view")

@@ -144,9 +144,110 @@ class MockPeerServer:
                 self._transmit({"type": "EXPIRE", "src": m["dst"], "dst": m["src"]})
 
 
+class MockNtfy:
+    """A local stand-in for ntfy.sh: POST /<topic> publishes the body,
+    GET /<topic>/ws subscribes (events: open, message, keepalive)."""
+
+    def __init__(self, port: int = 0) -> None:
+        self.subs: dict[str, list[wsock.WebSocket]] = {}
+        self.lock = threading.Lock()
+        self.published: list[tuple[str, str]] = []
+        self._srv = socket.socket()
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", port))
+        self._srv.listen(16)
+        self.port = self._srv.getsockname()[1]
+
+    def start(self) -> "MockNtfy":
+        threading.Thread(target=self._accept, daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+        with self.lock:
+            for lst in self.subs.values():
+                for ws in lst:
+                    ws.close()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                sock, _ = self._srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._client, args=(sock,), daemon=True).start()
+
+    def _client(self, sock) -> None:
+        try:
+            data = wsock.read_http_head(sock)
+            head, rest = data.split(b"\r\n\r\n", 1)
+            method, target, headers = wsock.parse_head(head + b"\r\n\r\n")
+            path = urlparse(target).path.strip("/")
+            cors = b"Access-Control-Allow-Origin: *\r\n"
+            if method == "OPTIONS":
+                sock.sendall(b"HTTP/1.1 204 No Content\r\n" + cors +
+                             b"Access-Control-Allow-Methods: GET, POST\r\n"
+                             b"Access-Control-Allow-Headers: *\r\nContent-Length: 0\r\n\r\n")
+                sock.close()
+                return
+            if method == "POST" and "/" not in path:
+                n = int(headers.get("content-length", "0"))
+                while len(rest) < n:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    rest += chunk
+                body = rest[:n].decode("utf-8", "replace")
+                self.published.append((path, body))
+                if len(body) > 4096:
+                    sock.sendall(b"HTTP/1.1 413 Too Large\r\n" + cors +
+                                 b"Content-Length: 0\r\n\r\n")
+                else:
+                    with self.lock:
+                        targets = list(self.subs.get(path, []))
+                    for ws in targets:
+                        try:
+                            ws.send(json.dumps({"event": "message", "topic": path,
+                                                "message": body}))
+                        except (OSError, wsock.Closed):
+                            pass
+                    sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                                 cors + b"Content-Length: 2\r\n\r\n{}")
+                sock.close()
+                return
+            if method == "GET" and path.endswith("/ws"):
+                topic = path[:-3]
+                ws = wsock.server_handshake(sock, headers, rest)
+                with self.lock:
+                    self.subs.setdefault(topic, []).append(ws)
+                ws.send(json.dumps({"event": "open", "topic": topic}))
+                try:
+                    while True:
+                        ws.recv()
+                except (OSError, wsock.Closed):
+                    pass
+                finally:
+                    with self.lock:
+                        if ws in self.subs.get(topic, []):
+                            self.subs[topic].remove(ws)
+                return
+            sock.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+            sock.close()
+        except (OSError, wsock.Closed):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
 if __name__ == "__main__":
     srv = MockPeerServer(int(sys.argv[1]) if len(sys.argv) > 1 else 9000).start()
-    print(f"mock PeerJS server on ws://127.0.0.1:{srv.port}/peerjs", flush=True)
+    nt = MockNtfy(int(sys.argv[2]) if len(sys.argv) > 2 else 0).start()
+    print(f"mock PeerJS server on ws://127.0.0.1:{srv.port}/peerjs, "
+          f"mock ntfy on http://127.0.0.1:{nt.port}", flush=True)
     try:
         while True:
             time.sleep(3600)

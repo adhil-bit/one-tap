@@ -36,7 +36,9 @@
 "use strict";
 const Q = new URLSearchParams(location.search);
 const TOKEN = Q.get("t") || "";
-let cfg = null, key = null, stream = null, signal = null, capturing = null;
+let cfg = null, key = null, stream = null, signal = null, ntfy = null, capturing = null;
+const seen = [];                    // proofs of offers already handled (they come twice)
+const up = { peerjs: false, ntfy: false };
 const viewers = new Map();          // signaling id -> {pc, dc, name, authed}
 const fails = [];                   // times of wrong-code attempts
 const MAX_VIEWERS = 3;
@@ -77,7 +79,9 @@ bridge.onmessage = async (e) => {
       catch (err) { tell({ t: "captured", ok: false, msg: String(err && err.message || err) }); return; }
       if (!viewers.size) release();
     }
-    startSignal();
+    const via = cfg.transports || ["peerjs", "ntfy"];
+    if (via.includes("peerjs")) startSignal();
+    if (via.includes("ntfy")) startNtfy();
   } else if (m.t === "cursor") {
     broadcast({ t: "cursor", x: m.x, y: m.y });
   } else if (m.t === "mode") {
@@ -119,6 +123,29 @@ function release() {
   if (stream) { stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); stream = null; }
 }
 
+function online(which, on) {
+  const was = up.peerjs || up.ntfy;
+  up[which] = on;
+  const now = up.peerjs || up.ntfy;
+  if (now) setState("online", "Internet access on");
+  else setState("error", "Offline - reconnecting…");
+  if (now !== was || (now && on)) tell({ t: "status", state: now ? "online" : "offline", via: which });
+}
+
+function startNtfy() {
+  if (ntfy) ntfy.close();
+  ntfy = new EF.Ntfy(cfg.ntfy, EF.topic(cfg.id), {
+    onopen: () => online("ntfy", true),
+    onclose: (was) => { if (was) online("ntfy", false); },
+    onmessage: (m) => {
+      if (m.type === "OFFER" && typeof m.src === "string" && /^edgeflow-v-[0-9a-f]{8,40}$/.test(m.src)) {
+        log("ntfy: OFFER");
+        onOffer(m.src, m.payload, "ntfy").catch((err) => log("offer failed: " + err));
+      }
+    },
+  });
+}
+
 let retry = 1000;
 function startSignal() {
   if (signal) signal.close();
@@ -126,48 +153,55 @@ function startSignal() {
   signal = new EF.Signal(cfg.signal, EF.peerId(cfg.id), {
     onopen: () => {
       retry = 1000;
-      setState("online", "Internet access on");
-      tell({ t: "status", state: "online" });
+      online("peerjs", true);
     },
     onmessage: (m) => {
       if (m.type !== "HEARTBEAT") log(`signal: ${m.type} from ${String(m.src || "?").slice(0, 24)}`);
-      if (m.type === "OFFER") onOffer(m.src, m.payload).catch((err) => log("offer failed: " + err));
+      if (m.type === "OFFER") onOffer(m.src, m.payload, "peerjs").catch((err) => log("offer failed: " + err));
       else if (m.type === "LEAVE" || m.type === "EXPIRE") { if (viewers.has(m.src)) drop(m.src, ""); }
     },
     onerror: (msg, code) => {
-      setState("error", msg);
-      tell({ t: "status", state: "error", msg, code: code || "" });
+      log("peerjs: " + msg);
+      if (!up.ntfy) tell({ t: "status", state: "error", msg, code: code || "" });
     },
     onclose: () => {
       if (signal && signal.closed) return;
-      setState("error", "Offline - reconnecting…");
-      tell({ t: "status", state: "offline" });
+      online("peerjs", false);
       setTimeout(() => { if (cfg) startSignal(); }, retry);
       retry = Math.min(retry * 2, 30000);
     },
   });
 }
 
-function reply(dst, payload) { if (signal) signal.send("ANSWER", dst, Object.assign({ ef: 1 }, payload)); }
+function reply(dst, payload, via) {
+  const body = Object.assign({ ef: 1 }, payload);
+  if (via === "ntfy") { if (ntfy) ntfy.publish(dst, { type: "ANSWER", src: EF.topic(cfg.id), payload: body }); }
+  else if (signal) signal.send("ANSWER", dst, body);
+}
 
-async function onOffer(src, p) {
+async function onOffer(src, p, via) {
   if (!p || p.ef !== 1 || typeof p.sdp !== "string" || !src) return;
-  if (!cfg || cfg.mode === "off") return reply(src, { error: "Remote screen is turned off on this PC." });
+  // the viewer sends its offer both ways: answer only the first copy
+  if (seen.includes(p.proof)) return;
+  seen.push(p.proof);
+  if (seen.length > 50) seen.shift();
+  const reply_ = (d, body) => reply(d, body, via);
+  if (!cfg || cfg.mode === "off") return reply_(src, { error: "Remote screen is turned off on this PC." });
   const now = Date.now();
   while (fails.length && now - fails[0] > 60000) fails.shift();
-  if (fails.length >= 5) return reply(src, { error: "Too many wrong codes. Wait a minute and try again." });
+  if (fails.length >= 5) return reply_(src, { error: "Too many wrong codes. Wait a minute and try again." });
   if (!EF.same(EF.proof(key, "edgeflow-web-offer:", p.sdp), p.proof)) {
     fails.push(now);
     log(`wrong pairing code from ${String(p.name || "a browser").slice(0, 40)}`);
-    return reply(src, { error: "Wrong pairing code." });
+    return reply_(src, { error: "Wrong pairing code." });
   }
   if (viewers.has(src)) drop(src, "");
-  if (viewers.size >= MAX_VIEWERS) return reply(src, { error: "Too many devices are viewing this PC." });
+  if (viewers.size >= MAX_VIEWERS) return reply_(src, { error: "Too many devices are viewing this PC." });
   let s;
   try { s = await capture(); }
   catch (err) {
     tell({ t: "status", state: "error", msg: "capture failed: " + err });
-    return reply(src, { error: "The PC couldn't capture its screen." });
+    return reply_(src, { error: "The PC couldn't capture its screen." });
   }
   const pc = new RTCPeerConnection({ iceServers: cfg.ice || EF.DEFAULT_ICE });
   const v = { pc, dc: null, name: String(p.name || "Browser").slice(0, 60), connected: false, route: "" };
@@ -208,7 +242,7 @@ async function onOffer(src, p) {
   }
   await EF.gathered(pc, 4000);
   const sdp = pc.localDescription.sdp;
-  reply(src, { sdp, proof: EF.proof(key, "edgeflow-web-answer:", sdp + ":" + p.proof),
+  reply_(src, { sdp, proof: EF.proof(key, "edgeflow-web-answer:", sdp + ":" + p.proof),
                name: cfg.name, mode: cfg.mode, w: cfg.w || 0, h: cfg.h || 0 });
   // a viewer that never connects is dropped
   setTimeout(() => { if (viewers.get(src) === v && !v.connected) drop(src, ""); }, 30000);

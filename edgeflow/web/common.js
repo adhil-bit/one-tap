@@ -199,6 +199,92 @@
   }
   EF.Signal = Signal;
 
+  // ---------------------------------------------------------- ntfy.sh relay
+  /* A second, independent way to introduce the two sides: ntfy.sh is a free
+   * publish/subscribe service (no account). Messages are deflated + base64 to
+   * stay under its 4 kB message limit; nothing secret is in them (offers and
+   * answers carry HMAC proofs, the screen itself never passes through). */
+  EF.DEFAULT_NTFY = "https://ntfy.sh";
+  function b64(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function unb64(str) {
+    const s = atob(str), out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+  async function pipe(bytes, stream) {
+    const blob = new Blob([bytes]).stream().pipeThrough(stream);
+    return new Uint8Array(await new Response(blob).arrayBuffer());
+  }
+  EF.pack = async (obj) => {
+    const raw = utf8(JSON.stringify(obj));
+    if (typeof CompressionStream === "undefined") return "j1:" + b64(raw);
+    return "z1:" + b64(await pipe(raw, new CompressionStream("deflate-raw")));
+  };
+  EF.unpack = async (str) => {
+    if (typeof str !== "string") return null;
+    try {
+      if (str.startsWith("j1:")) return JSON.parse(new TextDecoder().decode(unb64(str.slice(3))));
+      if (str.startsWith("z1:")) {
+        const raw = await pipe(unb64(str.slice(3)), new DecompressionStream("deflate-raw"));
+        return JSON.parse(new TextDecoder().decode(raw));
+      }
+    } catch (_) {}
+    return null;
+  };
+  EF.topic = (pcId) => "edgeflow-" + EF.sha256hex("edgeflow-topic-v1:" + EF.cleanId(pcId)).slice(0, 32);
+
+  class Ntfy {
+    constructor(base, topic, handlers) {
+      this.base = String(base || EF.DEFAULT_NTFY).replace(/\/+$/, "");
+      this.topic = topic;
+      this.h = handlers || {};
+      this.closed = false;
+      this.open = false;
+      this.retry = 1000;
+      this.connect();
+    }
+    connect() {
+      let ws;
+      try { ws = new WebSocket(this.base.replace(/^http/, "ws") + "/" + this.topic + "/ws"); }
+      catch (e) { if (this.h.onerror) this.h.onerror(String(e)); return; }
+      this.ws = ws;
+      ws.onmessage = async (e) => {
+        let ev; try { ev = JSON.parse(e.data); } catch (_) { return; }
+        if (ev.event === "open") {
+          this.open = true; this.retry = 1000;
+          if (this.h.onopen) this.h.onopen();
+        } else if (ev.event === "message") {
+          const m = await EF.unpack(ev.message);
+          if (m && this.h.onmessage) this.h.onmessage(m);
+        }
+      };
+      ws.onclose = () => {
+        const was = this.open;
+        this.open = false;
+        if (this.h.onclose) this.h.onclose(was);
+        if (!this.closed) {
+          setTimeout(() => { if (!this.closed) this.connect(); }, this.retry);
+          this.retry = Math.min(this.retry * 2, 30000);
+        }
+      };
+      ws.onerror = () => {};
+    }
+    /** Publish obj to any topic (a "simple" request: no CORS preflight). */
+    async publish(topic, obj) {
+      try {
+        const r = await fetch(`${this.base}/${topic}?cache=no&firebase=no`,
+          { method: "POST", body: await EF.pack(obj) });
+        return r.ok;
+      } catch (_) { return false; }
+    }
+    close() { this.closed = true; try { this.ws && this.ws.close(); } catch (_) {} }
+  }
+  EF.Ntfy = Ntfy;
+
   // -------------------------------------------------- keys (KeyboardEvent.code)
   EF.KEYS = (() => {
     const m = {};

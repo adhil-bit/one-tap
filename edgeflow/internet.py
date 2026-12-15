@@ -393,6 +393,8 @@ class InternetHost:
         return {"t": "config", "id": self.pc_id, "code": self.agent.code,
                 "name": self.agent.me.name, "mode": self.mode, "ice": ice_servers(self.cfg),
                 "signal": self.signal or None, "w": w, "h": h, "probe": True,
+                "ntfy": self.cfg.get("ntfy_url") or None,
+                "transports": self.cfg.get("internet_transports") or ["peerjs", "ntfy"],
                 "bitrate": int(self.cfg.get("internet_bitrate", 3_000_000))}
 
     def _bridge(self, ws: wsock.WebSocket) -> None:
@@ -441,8 +443,9 @@ class InternetHost:
         elif t == "status":
             state = str(m.get("state", ""))
             if state == "online":
+                if self.state != "online":
+                    log(f"online - ID {pretty_id(self.pc_id)}")
                 self._set("online", "")
-                log(f"online - ID {pretty_id(self.pc_id)}")
             elif state == "offline":
                 self._set("offline", "No internet - retrying")
             elif state == "error":
