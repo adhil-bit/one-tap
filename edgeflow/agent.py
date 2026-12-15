@@ -32,6 +32,19 @@ from .util import emit, join_all
 
 CHUNK = 64 * 1024
 CLIP_POLL = 0.6
+# OneMouse-compatible default shortcuts (all with Ctrl+Alt held).
+SHORTCUTS = {
+    "return": True,      # Backspace (or H): bring the pointer home
+    "switch": True,      # 1..9: jump to / release a device
+    "quickdrop": True,   # D: show/hide the floating drop zone (window app)
+    "capture": True,     # S: screenshot of the phone/tablet sent to this PC
+    "copycode": True,    # V: copy the code from the last phone notification
+}
+DIGITS = {f"KEY_{n}": n for n in range(1, 10)}
+CODE_RE = __import__("re").compile(r"(?<!\d)(\d{4,8})(?!\d)")
+
+MODIFIERS = frozenset(f"KEY_{side}{m}" for side in ("LEFT", "RIGHT")
+                      for m in ("CTRL", "ALT", "SHIFT", "META"))
 CTRL = "ctl"
 
 
@@ -87,6 +100,15 @@ class Agent:
         self.audio_port = 0
         self.clock = A.ClockSync()
         self._tsync_thread: threading.Thread | None = None
+        self.beacon = None
+        self._mods: set[str] = set()     # modifiers held right now
+        self.shortcuts = dict(SHORTCUTS)
+        self.on_shortcut = None          # window app: fn(name) for quickdrop
+        self.on_notify = None            # window app: fn(peer_name, info dict)
+        self.on_file = None              # window app: fn(path, peer_name)
+        self.last_code = ""
+        self.notifications: list[dict] = []
+        self._join_order: list[str] = []  # peer ids, for Ctrl+Alt+1..9
 
     # ---------------------------------------------------------------- host
     def start_host(self, layout: Layout) -> int:
@@ -102,7 +124,15 @@ class Agent:
         log(f"hosting on port {port}; pairing code {self.code}")
         self.backend.start_capture(self._on_local)
         self._start_clip_watch(broadcast=self._broadcast_clip)
+        self._start_beacon(port)
         return port
+
+    def _start_beacon(self, port: int) -> None:
+        from .discovery import Beacon
+        self.beacon = Beacon(self.me.name, port, self.me.platform)
+        if not self.beacon.start():
+            log("discovery port busy; phones must type this PC's address")
+            self.beacon = None
 
     def _peer_addr(self, conn: Connection) -> tuple[str, int]:
         try:
@@ -117,6 +147,9 @@ class Agent:
                      conn.peer.h or 1920, conn.peer.platform)
         self.layout.place(side, dev)
         self.peers.add(conn)
+        if conn.peer.id in self._join_order:
+            self._join_order.remove(conn.peer.id)
+        self._join_order.append(conn.peer.id)
         log(f"{conn.peer.name} joined ({conn.peer.platform} "
             f"{dev.w}x{dev.h}) on the {side} edge")
         conn.send(CTRL, {"action": "layout", "w": self.layout.host_w,
@@ -137,13 +170,41 @@ class Agent:
         for side, dev in self.layout.devices().items():
             if dev.id == peer.id:
                 return side
-        want = self.preferred.get(peer.name.lower())
-        if want and want not in taken:
-            return want
+        # the device's own choice first (set in the phone app), then config
+        for want in (peer.edge, self.preferred.get(peer.name.lower())):
+            if want and want not in taken:
+                return want
         for side in ("right", "left", "bottom", "top"):
             if side not in taken:
                 return side
         raise RuntimeError("all four edges are taken")
+
+    def move_peer(self, conn: Connection, side: str) -> None:
+        """Put a connected device on another edge (asked for by the device)."""
+        if self.layout is None or side not in ("left", "right", "top", "bottom"):
+            return
+        devs = self.layout.devices()
+        current = next((s for s, d in devs.items() if d.id == conn.peer.id), None)
+        if current == side:
+            return
+        if side in devs and devs[side].id != conn.peer.id:
+            conn.send(CTRL, {"action": "edge_taken", "side": side,
+                             "by": devs[side].name})
+            return
+        if self.remote is conn:
+            self._return_home(silent=True)
+        dev = devs.get(current) if current else None
+        if current:
+            self.layout.unplace(current)
+        conn.peer.edge = side
+        self.layout.place(side, dev or Device(conn.peer.id, conn.peer.name,
+                                              conn.peer.w or 1080, conn.peer.h or 1920,
+                                              conn.peer.platform))
+        conn.send(CTRL, {"action": "layout", "w": self.layout.host_w,
+                         "h": self.layout.host_h, "side": side})
+        log(f"{conn.peer.name} moved to the {side} edge")
+        if self.on_status:
+            self.on_status(self.status())
 
     def _peer_left(self, conn: Connection, why: str) -> None:
         self.peers.remove(conn.peer.id)
@@ -158,7 +219,100 @@ class Agent:
             self.on_status(self.status())
 
     # ------------------------------------------------------- local capture
+    def _shortcut(self, ev: E.InputEvent) -> bool:
+        """Ctrl+Alt+<key> shortcuts. True if the key was a shortcut (and must
+        not be passed on to a device)."""
+        if ev.kind != E.KEY:
+            return False
+        if ev.key in MODIFIERS:
+            (self._mods.add if ev.down else self._mods.discard)(ev.key)
+            return False
+        if not ev.down:
+            return False
+        held = {k.replace("RIGHT", "LEFT") for k in self._mods}
+        if not {"KEY_LEFTCTRL", "KEY_LEFTALT"} <= held:
+            return False
+        sc = self.shortcuts
+        if ev.key in ("KEY_BACKSPACE", "KEY_H") and sc.get("return", True):
+            if self.remote is not None:
+                log("cursor recovery shortcut (Ctrl+Alt+Backspace)")
+                self._return_home()
+            return True
+        if ev.key in DIGITS and sc.get("switch", True) and "KEY_LEFTSHIFT" not in held:
+            self.switch_to_number(DIGITS[ev.key])
+            return True
+        if ev.key == "KEY_D" and sc.get("quickdrop", True):
+            if self.on_shortcut:
+                self.on_shortcut("quickdrop")
+            return True
+        if ev.key == "KEY_S" and sc.get("capture", True):
+            self.request_screenshot()
+            return True
+        if ev.key == "KEY_V" and sc.get("copycode", True):
+            self.copy_last_code()
+            return True
+        return False
+
+    def ordered_peers(self) -> list[Connection]:
+        live = self.peers.by_id
+        return [live[i] for i in self._join_order if i in live]
+
+    def switch_to_number(self, n: int) -> None:
+        peers = self.ordered_peers()
+        if not 1 <= n <= len(peers):
+            log(f"no device {n} (Ctrl+Alt+{n})")
+            return
+        conn = peers[n - 1]
+        if self.remote is conn:
+            self._return_home()
+            return
+        if self.remote is not None:
+            self._return_home(silent=True)
+        self.jump_to(conn)
+
+    def jump_to(self, conn: Connection) -> None:
+        """Hand the pointer to a device without crossing an edge."""
+        if self.layout is None:
+            return
+        for side, dev in self.layout.devices().items():
+            if dev.id == conn.peer.id:
+                w, h = self.backend.screen_size()
+                self._cross_to(Crossing(side, dev, 0.5, (dev.w // 2, dev.h // 2)),
+                               w // 2, h // 2)
+                return
+
+    def request_screenshot(self) -> None:
+        target = self.remote
+        if target is None:
+            phones = [c for c in self.ordered_peers() if c.peer.platform == "android"]
+            target = phones[0] if len(phones) == 1 else None
+        if target is None:
+            log("screenshot: move the mouse onto the phone/tablet first (Ctrl+Alt+S)")
+            return
+        target.send(CTRL, {"action": "screenshot"})
+        log(f"asked {target.peer.name} for a screenshot")
+
+    def copy_last_code(self) -> None:
+        if not self.last_code:
+            log("no verification code from a phone notification yet")
+            return
+        try:
+            self.backend.clipboard_set(self.last_code.encode())
+            self._clip_hash = self._hash(self.last_code.encode())
+            log(f"copied code {self.last_code}")
+        except Exception as exc:
+            log(f"could not copy the code: {exc}")
+
+    def reply_notification(self, peer_id: str, key: str, text: str) -> bool:
+        conn = self.peers.get(peer_id)
+        if conn is None:
+            return False
+        conn.send(CTRL, {"action": "reply", "key": key, "text": text})
+        return True
+
     def _on_local(self, ev: E.InputEvent, x: int, y: int, dx: int, dy: int) -> None:
+        if self._shortcut(ev):
+            return
         if self.remote is None:
             if ev.kind == E.MOVE and self.layout is not None:
                 crossing = self.layout.exit_edge(x, y, dx, dy)
@@ -168,8 +322,8 @@ class Agent:
         # pointer currently lives on a peer
         if ev.kind == E.MOVE:
             self._remote_motion(dx, dy)
-        else:
-            self.remote.send(P.INPUT, ev.to_dict())
+            return
+        self.remote.send(P.INPUT, ev.to_dict())
 
     def _cross_to(self, crossing: Crossing, x: int, y: int) -> None:
         conn = self.peers.get(crossing.device.id)
@@ -226,6 +380,10 @@ class Agent:
         self.remote_dev = None
         self.backend.release_input()
         if conn and not conn.closed:
+            # let go of anything still held on the device (e.g. Ctrl from the
+            # recovery shortcut) so it doesn't stay stuck down there
+            for k in sorted(self._mods):
+                conn.send(P.INPUT, E.key(k, False).to_dict())
             conn.send(CTRL, {"action": "leave"})
         if self.park != (0, 0):
             self.backend.warp(*self.park)
@@ -250,6 +408,25 @@ class Agent:
                                time.monotonic())
             except (KeyError, TypeError, ValueError):
                 pass
+        elif msg.type == CTRL and msg.get("action") == "notify":
+            info = {k: str(msg.get(k, "")) for k in ("app", "title", "text", "key")}
+            info["reply"] = bool(msg.get("reply"))
+            info["peer_id"] = conn.peer.id
+            m = CODE_RE.search(f"{info['title']} {info['text']}")
+            info["code"] = m.group(1) if m else ""
+            if info["code"]:
+                self.last_code = info["code"]
+            self.notifications = (self.notifications + [info])[-50:]
+            log(f"{conn.peer.name}: {info['app']} - {info['title']}: "
+                f"{info['text'][:80]}")
+            if self.on_notify:
+                self.on_notify(conn.peer.name, info)
+        elif msg.type == CTRL and msg.get("action") == "set_edge":
+            self.move_peer(conn, str(msg.get("side", "")).lower())
+        elif msg.type == CTRL and msg.get("action") == "release":
+            # "return cursor" from the phone's notification
+            if self.remote is conn:
+                self._return_home()
         elif msg.type == CTRL and msg.get("action") == "input":
             # a peer driving us (phone -> PC)
             try:
@@ -418,7 +595,14 @@ class Agent:
         fid = int(msg.get("i", 0))
         name = os.path.basename(str(msg.get("name", "file")))
         os.makedirs(self.files_dir, exist_ok=True)
+        if name in ("", ".", ".."):
+            name = "file"
         target = os.path.join(self.files_dir, name)
+        stem, ext = os.path.splitext(name)
+        n = 1
+        while os.path.exists(target):          # never overwrite: "a (1).jpg"
+            target = os.path.join(self.files_dir, f"{stem} ({n}){ext}")
+            n += 1
         self._incoming[fid] = {"fh": open(target, "wb"), "path": target,
                                "got": 0, "size": int(msg.get("size", 0))}
         log(f"receiving {name}")
@@ -436,6 +620,8 @@ class Agent:
             return
         entry["fh"].close()
         log(f"saved {entry['path']} ({entry['got']} bytes)")
+        if self.on_file:
+            self.on_file(entry["path"])
 
     # ------------------------------------------------------------- misc
     def status(self) -> dict:
@@ -454,7 +640,16 @@ class Agent:
             "layout": self.layout.to_dict() if self.layout else None,
         }
 
+    def peer_by_name(self, name: str) -> Connection | None:
+        for c in self.peers.by_id.values():
+            if c.peer.name == name or c.peer.id == name:
+                return c
+        return None
+
     def stop(self) -> None:
+        if self.beacon is not None:
+            self.beacon.stop()
+            self.beacon = None
         self._clip_stop.set()
         if self.audio_tx is not None:
             self.audio_tx.stop()

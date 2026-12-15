@@ -47,16 +47,23 @@ class PeerInfo:
     platform: str
     w: int
     h: int
+    # Which edge of the host screen this device wants to sit on ("" = any).
+    edge: str = ""
 
     def to_dict(self) -> dict:
-        return {"id": self.id, "name": self.name, "platform": self.platform,
-                "w": self.w, "h": self.h}
+        d = {"id": self.id, "name": self.name, "platform": self.platform,
+             "w": self.w, "h": self.h}
+        if self.edge:
+            d["edge"] = self.edge
+        return d
 
     @staticmethod
     def from_dict(d: dict) -> "PeerInfo":
+        edge = str(d.get("edge", "")).lower()
         return PeerInfo(str(d.get("id", "")), str(d.get("name", "peer")),
                         str(d.get("platform", "unknown")),
-                        int(d.get("w", 0)), int(d.get("h", 0)))
+                        int(d.get("w", 0)), int(d.get("h", 0)),
+                        edge if edge in ("left", "right", "top", "bottom") else "")
 
 
 class Connection:

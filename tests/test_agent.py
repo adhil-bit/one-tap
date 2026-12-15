@@ -35,6 +35,7 @@ class TestAgentLoop(unittest.TestCase):
         # keep clipboard watchers quiet and deterministic
         self.host._start_clip_watch = lambda broadcast: setattr(self.host, "_bc", broadcast)
         self.phone._start_clip_watch = lambda broadcast: setattr(self.phone, "_bc", broadcast)
+        self.host._start_beacon = lambda port: None
         self.port = self.host.start_host(Layout(1920, 1080, cooldown=0.0))
         self.conn = self.phone.join("127.0.0.1", port=self.port)
         self.assertTrue(wait_for(lambda: len(self.host.peers.by_id) == 1))
@@ -128,6 +129,116 @@ class TestAgentLoop(unittest.TestCase):
         self.conn.send(CTRL, {"action": "input", "ev": E.key("KEY_C", True).to_dict()})
         self.assertTrue(wait_for(lambda: any(
             e.kind == E.KEY and e.key == "KEY_C" for e in self.host_be.injected)))
+
+
+    # -- OneMouse-style features ------------------------------------------
+    def test_recovery_shortcut_brings_cursor_home(self):
+        self.host_be.feed(E.move(0.999, 0.5), 1919, 540, 5, 0)
+        self.assertTrue(wait_for(lambda: self.host.remote is not None))
+        seen = []
+        orig = self.phone_be.inject
+        self.phone_be.inject = lambda ev: (seen.append(ev), orig(ev))
+        self.host_be.feed(E.key("KEY_LEFTCTRL", True), 960, 540)
+        self.host_be.feed(E.key("KEY_LEFTALT", True), 960, 540)
+        self.host_be.feed(E.key("KEY_H", True), 960, 540)
+        self.assertTrue(wait_for(lambda: self.host.remote is None),
+                        "Ctrl+Alt+H did not bring the cursor home")
+        # the phone gets the modifiers released, never the H
+        self.assertTrue(wait_for(lambda: any(
+            e.kind == E.KEY and e.key == "KEY_LEFTCTRL" and not e.down for e in seen)))
+        self.assertFalse([e for e in seen if e.kind == E.KEY and e.key == "KEY_H"])
+
+    def test_phone_asks_to_return_cursor(self):
+        self.host_be.feed(E.move(0.999, 0.5), 1919, 540, 5, 0)
+        self.assertTrue(wait_for(lambda: self.host.remote is not None))
+        self.conn.send(CTRL, {"action": "release"})
+        self.assertTrue(wait_for(lambda: self.host.remote is None))
+
+    def test_phone_moves_itself_to_left_edge(self):
+        self.conn.send(CTRL, {"action": "set_edge", "side": "left"})
+        self.assertTrue(wait_for(lambda: "left" in self.host.layout.devices()))
+        self.assertNotIn("right", self.host.layout.devices())
+        # now the left edge leads to the phone
+        self.host_be.feed(E.move(0.0, 0.5), 0, 540, -5, 0)
+        self.assertTrue(wait_for(lambda: self.host.remote is not None))
+
+    def test_phone_text_reaches_host_clipboard(self):
+        self.conn.send("clip", {}, "from the phone".encode())
+        self.assertTrue(wait_for(
+            lambda: self.host_be.clipboard_get() == b"from the phone"))
+
+    def _press(self, *keys):
+        for k in keys:
+            self.host_be.feed(E.key(k, True), 960, 540)
+        for k in reversed(keys):
+            self.host_be.feed(E.key(k, False), 960, 540)
+
+    def test_ctrl_alt_backspace_returns(self):
+        self.host_be.feed(E.move(0.999, 0.5), 1919, 540, 5, 0)
+        self.assertTrue(wait_for(lambda: self.host.remote is not None))
+        self._press("KEY_LEFTCTRL", "KEY_LEFTALT", "KEY_BACKSPACE")
+        self.assertTrue(wait_for(lambda: self.host.remote is None))
+
+    def test_ctrl_alt_1_jumps_to_device_and_back(self):
+        self._press("KEY_LEFTCTRL", "KEY_LEFTALT", "KEY_1")
+        self.assertTrue(wait_for(lambda: self.host.remote is not None),
+                        "Ctrl+Alt+1 did not hand the pointer to device 1")
+        self._press("KEY_LEFTCTRL", "KEY_LEFTALT", "KEY_1")
+        self.assertTrue(wait_for(lambda: self.host.remote is None))
+
+    def test_notification_code_and_ctrl_alt_v(self):
+        got = []
+        self.host.on_notify = lambda name, info: got.append(info)
+        self.conn.send(CTRL, {"action": "notify", "app": "Messages",
+                              "title": "Bank", "text": "Your OTP is 482913. Do not share",
+                              "key": "k1", "reply": True})
+        self.assertTrue(wait_for(lambda: got))
+        self.assertEqual(got[0]["code"], "482913")
+        self._press("KEY_LEFTCTRL", "KEY_LEFTALT", "KEY_V")
+        self.assertTrue(wait_for(lambda: self.host_be.clipboard_get() == b"482913"))
+
+    def test_ctrl_alt_s_asks_phone_for_screenshot(self):
+        seen = []
+        orig = self.phone._peer_msg
+
+        def spy(conn, msg):
+            if msg.type == CTRL:
+                seen.append(msg.get("action"))
+            orig(conn, msg)
+        self.conn.on_msg = spy
+        self._press("KEY_LEFTCTRL", "KEY_LEFTALT", "KEY_S")
+        self.assertTrue(wait_for(lambda: "screenshot" in seen))
+
+    def test_quickdrop_shortcut_calls_window(self):
+        hits = []
+        self.host.on_shortcut = hits.append
+        self._press("KEY_LEFTCTRL", "KEY_LEFTALT", "KEY_D")
+        self.assertEqual(hits, ["quickdrop"])
+
+    def test_disabled_shortcut_is_ignored(self):
+        self.host.shortcuts["switch"] = False
+        self._press("KEY_LEFTCTRL", "KEY_LEFTALT", "KEY_1")
+        time.sleep(0.2)
+        self.assertIsNone(self.host.remote)
+
+
+class TestEdgeAtJoin(unittest.TestCase):
+    def test_edge_requested_in_auth_is_used(self):
+        tmp = tempfile.mkdtemp(prefix="edgeflow-test-")
+        host = Agent(PeerInfo("h1", "desk", "linux", 1920, 1080), FakeBackend(1920, 1080),
+                     "482-913", port=0, cert_dir=tmp)
+        host._start_clip_watch = lambda broadcast: None
+        host._start_beacon = lambda port: None
+        port = host.start_host(Layout(1920, 1080, cooldown=0.0))
+        tab = Agent(PeerInfo("t1", "tab", "android", 2136, 3200, "top"),
+                    FakeBackend(2136, 3200), "482-913", port=0, cert_dir=tmp)
+        tab._start_clip_watch = lambda broadcast: None
+        try:
+            tab.join("127.0.0.1", port=port)
+            self.assertTrue(wait_for(lambda: "top" in host.layout.devices()))
+        finally:
+            tab.stop()
+            host.stop()
 
 
 if __name__ == "__main__":

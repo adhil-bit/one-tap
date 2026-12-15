@@ -36,6 +36,8 @@ jobs:
           python3 -m unittest discover -s tests -p "test_agent.py" -v 2>&1 | tee -a core.log
           python3 -m unittest discover -s tests -p "test_audio.py" -v 2>&1 | tee -a core.log
           python3 -m unittest discover -s tests -p "test_shutdown.py" -v 2>&1 | tee -a core.log
+          python3 -m unittest discover -s tests -p "test_discovery.py" -v 2>&1 | tee -a core.log
+          python3 -m unittest discover -s tests -p "test_gui.py" -v 2>&1 | tee -a core.log
 
       - name: X11 backend tests under a virtual X server
         run: |

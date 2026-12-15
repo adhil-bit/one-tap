@@ -45,13 +45,13 @@ jobs:
         run: |
           python -c "import tkinter; print('tkinter', tkinter.TkVersion)"
           python -m pip install --quiet --upgrade pip
-          python -m pip install --quiet pyinstaller cryptography
+          python -m pip install --quiet pyinstaller cryptography qrcode tkinterdnd2
           python -c "import PyInstaller, cryptography; print('PyInstaller', PyInstaller.__version__)"
 
       - name: Tests that run on every OS
         shell: bash
         run: |
-          for m in test_core test_transport test_agent test_audio test_shutdown test_gui; do
+          for m in test_core test_transport test_agent test_audio test_shutdown test_gui test_discovery; do
             echo "::group::$m"
             python -m unittest discover -s tests -p "$m.py" -v
             echo "::endgroup::"
@@ -62,6 +62,7 @@ jobs:
         run: |
           python -m PyInstaller --onefile --noconfirm --clean \
             --hidden-import tkinter --hidden-import edgeflow.gui \
+            --hidden-import qrcode --collect-all tkinterdnd2 \
             --name "edgeflow-${{ matrix.name }}" packaging/entry.py
           ls -l dist
 
@@ -71,6 +72,7 @@ jobs:
         run: |
           python -m PyInstaller --onefile --windowed --noconfirm \
             --hidden-import tkinter --hidden-import edgeflow.gui \
+            --hidden-import qrcode --collect-all tkinterdnd2 \
             --name "edgeflow-app-${{ matrix.name }}" packaging/gui_entry.py
           ls -l dist
 

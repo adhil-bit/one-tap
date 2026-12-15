@@ -52,12 +52,47 @@ def friendly_error(exc: BaseException) -> str:
     return text
 
 
+def qr_matrix(text: str):
+    """QR modules as rows of booleans, or None if the qrcode package is missing
+    (the window then just hides the QR; typing the code still works)."""
+    try:
+        import qrcode
+    except ImportError:
+        return None
+    q = qrcode.QRCode(border=0, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    q.add_data(text)
+    q.make(fit=True)
+    return q.get_matrix()
+
+
+def open_folder(path: str) -> None:
+    import os
+    import subprocess
+    import sys
+    os.makedirs(path, exist_ok=True)
+    if sys.platform.startswith("win"):
+        os.startfile(path)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
 class Session:
     """Runs an Agent (host or join) off the UI thread."""
 
     def __init__(self) -> None:
         self.agent = None
         self.mode = None            # "host" | "join" | None
+        # set by the window; called from network threads
+        self.on_shortcut = None
+        self.on_notify = None
+        self.on_file = None
+
+    def move_device(self, name: str, side: str) -> None:
+        conn = self.agent.peer_by_name(name) if self.agent else None
+        if conn is not None:
+            self.agent.move_peer(conn, side)
 
     def start_host(self, cfg: dict) -> None:
         from .agent import Agent
@@ -69,6 +104,12 @@ class Session:
         layout = Layout(*backend.screen_size(), cooldown=0.35)
         agent = Agent(me, backend, cfg["code"], port=cfg.get("port", 47821),
                       use_tls=True, preferred_edges=cfg.get("edges", {}))
+        agent.shortcuts.update(cfg.get("shortcuts", {}))
+        if cfg.get("files_dir"):
+            agent.files_dir = cfg["files_dir"]
+        agent.on_shortcut = self.on_shortcut
+        agent.on_notify = self.on_notify
+        agent.on_file = self.on_file
         try:
             agent.start_host(layout)
         except BaseException:
@@ -105,6 +146,34 @@ class Session:
             except Exception:
                 pass
 
+    def peer_names(self) -> list[str]:
+        if self.agent is None or self.mode != "host":
+            return []
+        return [c.peer.name for c in self.agent.peers.by_id.values()]
+
+    def send_files(self, paths: list[str], to: str) -> None:
+        conn = self.agent.peer_by_name(to) if self.agent else None
+        if conn is None:
+            raise RuntimeError(f"{to} is not connected")
+        for path in paths:
+            self.agent.send_file(conn, path)
+
+    def devices(self) -> list[dict]:
+        """[{name, platform, side, active}] for the device list."""
+        if self.agent is None:
+            return []
+        try:
+            st = self.agent.status()
+        except Exception:
+            return []
+        sides = {}
+        for side, dev in ((st.get("layout") or {}).get("edges") or {}).items():
+            if isinstance(dev, dict) and dev.get("name"):
+                sides[dev["name"]] = side
+        return [{"name": p["name"], "platform": p["platform"],
+                 "side": sides.get(p["name"], ""), "active": st.get("remote") == p["name"]}
+                for p in st.get("peers", [])]
+
     def peers(self) -> list[str]:
         if self.agent is None:
             return []
@@ -127,66 +196,248 @@ class Session:
         return out
 
 
+# ---------------------------------------------------------------------------
+# Look and feel. Plain tk (not ttk) so every colour is ours on every OS.
+# ---------------------------------------------------------------------------
+BG = "#F4F6FB"         # window
+CARD = "#FFFFFF"
+LINE = "#E4E7EF"       # card borders, dividers
+TEXT = "#141822"
+MUTED = "#6B7385"
+ACCENT = "#2563EB"     # matches the blue app icon
+ACCENT_HOVER = "#1D4FD7"
+ACCENT_SOFT = "#E8EFFE"
+GOOD = "#16A34A"
+GOOD_SOFT = "#E7F6EC"
+OFF_SOFT = "#EEF0F4"
+DANGER = "#DC2626"
+
+
+def _pick_family(root) -> str:
+    import tkinter.font as tkfont
+    have = {f.lower(): f for f in tkfont.families(root)}
+    for f in ("Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Ubuntu",
+              "Cantarell", "Noto Sans", "DejaVu Sans", "Helvetica"):
+        if f.lower() in have:
+            return have[f.lower()]
+    return "TkDefaultFont"
+
+
+def _round_rect(cv, x1, y1, x2, y2, r, **kw):
+    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+           x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+    return cv.create_polygon(pts, smooth=True, splinesteps=16, **kw)
+
+
 def run() -> int:
+    import os
     import tkinter as tk
-    from tkinter import ttk, messagebox
+    from tkinter import messagebox
 
     cfg = config.load()
     config.save(cfg)
     session = Session()
     logs: queue.Queue[str] = queue.Queue()
+    results: queue.Queue = queue.Queue()
     add_listener(logs.put)
 
-    root = tk.Tk()
+    try:                                   # drag and drop of files, if bundled
+        from tkinterdnd2 import DND_FILES, TkinterDnD
+        root = TkinterDnD.Tk()
+    except Exception:                      # noqa: BLE001 - any failure: no DnD
+        DND_FILES = None
+        root = tk.Tk()
     root.title("edgeflow")
-    root.minsize(460, 560)
-    try:
-        root.tk.call("tk", "scaling", max(1.0, root.winfo_fpixels("1i") / 72.0))
-    except tk.TclError:
-        pass
-    style = ttk.Style(root)
-    for theme in ("vista", "clam"):
-        if theme in style.theme_names():
-            style.theme_use(theme)
-            break
-    import tkinter.font as tkfont
-    base = tkfont.nametofont("TkDefaultFont")
-    base.configure(size=max(10, abs(int(base.cget("size")))))
-    big = base.copy()
-    big.configure(size=24, weight="bold")
-    head = base.copy()
-    head.configure(size=base.cget("size") + 1, weight="bold")
-    style.configure("Big.TLabel", font=big)
-    style.configure("Head.TLabel", font=head)
-    style.configure("Muted.TLabel", foreground="#666666")
+    root.configure(background=BG)
+    root.minsize(860, 600)
+    root.geometry("900x640")
 
-    outer = ttk.Frame(root, padding=16)
-    outer.pack(fill="both", expand=True)
+    fam = _pick_family(root)
+    F = {
+        "title": (fam, 15, "bold"),
+        "h1": (fam, 26, "bold"),
+        "h2": (fam, 12, "bold"),
+        "body": (fam, 10),
+        "small": (fam, 9),
+        "btn": (fam, 10, "bold"),
+        "mono": (fam, 9),
+    }
 
-    ttk.Label(outer, text="edgeflow", style="Big.TLabel").pack(anchor="w")
-    ttk.Label(outer, text="One mouse and keyboard for this PC and your phone, tablet "
-                          "or other computers.", style="Muted.TLabel",
-              wraplength=420).pack(anchor="w", pady=(0, 12))
+    # ---- small widget kit ----------------------------------------------------
+    class Pill(tk.Canvas):
+        """Rounded button. kind: primary | ghost | danger | soft."""
 
-    nb = ttk.Notebook(outer)
-    nb.pack(fill="x")
+        def __init__(self, parent, text, command=None, kind="primary", width=None,
+                     height=36, bg=CARD):
+            self.kind, self.text_, self.command = kind, text, command
+            self.enabled, self.hover = True, False
+            w = width or max(96, 22 + 8 * len(text))
+            super().__init__(parent, width=w, height=height, background=bg,
+                             highlightthickness=0, cursor="hand2")
+            self.w, self.h = w, height
+            self.bind("<Enter>", lambda e: self._set(hover=True))
+            self.bind("<Leave>", lambda e: self._set(hover=False))
+            self.bind("<ButtonRelease-1>", self._click)
+            self.bind("<Configure>", lambda e: self._draw())
+            self._draw()
 
-    # ---- tab 1: share this PC --------------------------------------------
-    share = ttk.Frame(nb, padding=12)
-    nb.add(share, text="Share this PC's mouse")
+        def _colors(self):
+            if not self.enabled:
+                return OFF_SOFT, "#A0A6B4", OFF_SOFT
+            if self.kind == "primary":
+                c = ACCENT_HOVER if self.hover else ACCENT
+                return c, "white", c
+            if self.kind == "danger":
+                return ("#FBE9E9" if self.hover else "#FDF1F1"), DANGER, "#F6CFCF"
+            if self.kind == "soft":
+                return ("#DCE6FD" if self.hover else ACCENT_SOFT), ACCENT, ACCENT_SOFT
+            return ("#F1F3F8" if self.hover else CARD), TEXT, LINE
 
-    ttk.Label(share, text="On your phone or tablet, open edgeflow and type:",
-              wraplength=400).grid(row=0, column=0, columnspan=3, sticky="w")
-    ttk.Label(share, text="Address", style="Head.TLabel").grid(row=1, column=0,
-                                                               sticky="w", pady=(10, 0))
+        def _draw(self):
+            self.delete("all")
+            w, h = self.winfo_width() or self.w, self.winfo_height() or self.h
+            fill, fg, border = self._colors()
+            _round_rect(self, 1, 1, w - 1, h - 1, h // 2, fill=fill, outline=border)
+            self.create_text(w / 2, h / 2, text=self.text_, fill=fg, font=F["btn"])
+
+        def _set(self, hover=None):
+            if hover is not None:
+                self.hover = hover
+            self._draw()
+
+        def _click(self, _e):
+            if self.enabled and self.command:
+                self.command()
+
+        def config_(self, text=None, kind=None, enabled=None):
+            if text is not None:
+                self.text_ = text
+                need = max(self.w, 22 + 8 * len(text))
+                if need > int(self["width"]):
+                    self.configure(width=need)
+            if kind is not None:
+                self.kind = kind
+            if enabled is not None:
+                self.enabled = enabled
+                self.configure(cursor="hand2" if enabled else "arrow")
+            self._draw()
+
+    def card(parent, **pack):
+        outer = tk.Frame(parent, background=LINE, padx=1, pady=1)
+        inner = tk.Frame(outer, background=CARD, padx=18, pady=16)
+        inner.pack(fill="both", expand=True)
+        if pack:
+            outer.pack(**pack)
+        return outer, inner
+
+    def label(parent, text="", font="body", fg=TEXT, bg=CARD, **kw):
+        kw.setdefault("anchor", "w")
+        kw.setdefault("justify", "left")
+        return tk.Label(parent, text=text, font=F[font], foreground=fg,
+                        background=bg, **kw)
+
+    def link(parent, text, command, bg=CARD):
+        lab = label(parent, text, "small", ACCENT, bg, cursor="hand2")
+        lab.bind("<Button-1>", lambda e: command())
+        return lab
+
+    def entry(parent, var, width=22):
+        box = tk.Frame(parent, background=LINE, padx=1, pady=1)
+        e = tk.Entry(box, textvariable=var, width=width, font=(fam, 13), relief="flat",
+                     background="#FAFBFD", foreground=TEXT, insertbackground=TEXT,
+                     highlightthickness=0)
+        e.pack(ipady=7, ipadx=8, fill="x")
+        e.bind("<FocusIn>", lambda ev: box.configure(background=ACCENT))
+        e.bind("<FocusOut>", lambda ev: box.configure(background=LINE))
+        return box
+
+    # ---- header ----------------------------------------------------------------
+    header = tk.Frame(root, background=CARD, padx=22, pady=14)
+    header.pack(fill="x")
+    tk.Frame(root, background=LINE, height=1).pack(fill="x")
+
+    logo = tk.Canvas(header, width=36, height=36, background=CARD, highlightthickness=0)
+    _round_rect(logo, 0, 0, 36, 36, 10, fill=ACCENT, outline=ACCENT)
+    logo.create_polygon(12, 8, 12, 27, 17, 22, 21, 30, 24, 28.5, 20, 21, 27, 21,
+                        fill="white", outline="white")
+    logo.create_rectangle(27, 13, 32, 16, fill="white", width=0)
+    logo.pack(side="left")
+    title_box = tk.Frame(header, background=CARD)
+    title_box.pack(side="left", padx=(12, 0))
+    label(title_box, "edgeflow", "title").pack(anchor="w")
+    label(title_box, "One mouse and keyboard for all your screens", "small",
+          MUTED).pack(anchor="w")
+
+    main_btn = Pill(header, "Start sharing", width=150, height=40)
+    main_btn.pack(side="right")
+    status = tk.Canvas(header, width=150, height=28, background=CARD,
+                       highlightthickness=0)
+    status.pack(side="right", padx=(0, 14))
+
+    def draw_status(text: str, on: bool) -> None:
+        status.delete("all")
+        w = 24 + 7 * len(text)
+        status.configure(width=w)
+        _round_rect(status, 1, 1, w - 1, 27, 13, fill=GOOD_SOFT if on else OFF_SOFT,
+                    outline=GOOD_SOFT if on else OFF_SOFT)
+        status.create_oval(10, 10, 18, 18, fill=GOOD if on else "#9AA1B0", width=0)
+        status.create_text(24, 14, text=text, anchor="w", font=F["small"],
+                           fill=GOOD if on else MUTED)
+
+    # ---- mode switch -------------------------------------------------------------
+    body = tk.Frame(root, background=BG, padx=22, pady=16)
+    body.pack(fill="both", expand=True)
+
+    seg = tk.Canvas(body, width=456, height=38, background=BG, highlightthickness=0)
+    seg.pack(anchor="w")
+    mode = {"view": "share"}
+    SEGMENTS = (("share", "Share this PC"), ("join", "Use another PC"),
+                ("settings", "Settings"))
+
+    def draw_seg() -> None:
+        seg.delete("all")
+        _round_rect(seg, 1, 1, 455, 37, 18, fill="#E6E9F1", outline="#E6E9F1")
+        for i, (key, text) in enumerate(SEGMENTS):
+            x1 = 4 + i * 150
+            if mode["view"] == key:
+                _round_rect(seg, x1, 4, x1 + 148, 34, 15, fill=CARD, outline=LINE)
+            seg.create_text(x1 + 74, 19, text=text, font=F["btn"],
+                            fill=TEXT if mode["view"] == key else MUTED)
+
+    def on_seg(e) -> None:
+        mode["view"] = SEGMENTS[min(2, max(0, int((e.x - 4) // 150)))][0]
+        draw_seg()
+        show_view()
+
+    seg.bind("<Button-1>", on_seg)
+    seg.configure(cursor="hand2")
+
+    views = tk.Frame(body, background=BG)
+    views.pack(fill="both", expand=True, pady=(14, 0))
+
+    # =============================================================== share view
+    share = tk.Frame(views, background=BG)
+    share.columnconfigure(0, weight=5, uniform="c")
+    share.columnconfigure(1, weight=4, uniform="c")
+    share.rowconfigure(0, weight=1)
+
+    c_out, conn = card(share)
+    c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+    label(conn, "Connect a phone or tablet", "h2").pack(anchor="w")
+    label(conn, "Open edgeflow on the device. Tap this PC in its list, or scan the "
+                "code, or type the address and code below.", "small", MUTED,
+          wraplength=330).pack(anchor="w", pady=(4, 12))
+
+    conn_row = tk.Frame(conn, background=CARD)
+    conn_row.pack(fill="x")
+    facts = tk.Frame(conn_row, background=CARD)
+    facts.pack(side="left", fill="y", anchor="n")
     ip_var = tk.StringVar(value=local_ip())
-    ttk.Label(share, textvariable=ip_var, style="Big.TLabel").grid(row=2, column=0,
-                                                                   columnspan=2, sticky="w")
-    ttk.Label(share, text="Pairing code", style="Head.TLabel").grid(row=3, column=0,
-                                                                    sticky="w", pady=(10, 0))
     code_var = tk.StringVar(value=cfg["code"])
-    ttk.Label(share, textvariable=code_var, style="Big.TLabel").grid(row=4, column=0,
-                                                                     columnspan=2, sticky="w")
+    label(facts, "ADDRESS", "small", MUTED).pack(anchor="w")
+    label(facts, textvariable=ip_var, font="h1").pack(anchor="w")
+    label(facts, "PAIRING CODE", "small", MUTED).pack(anchor="w", pady=(10, 0))
+    label(facts, textvariable=code_var, font="h1", fg=ACCENT).pack(anchor="w")
 
     def new_code() -> None:
         if session.mode == "host":
@@ -196,41 +447,465 @@ def run() -> int:
         config.save(cfg)
         code_var.set(cfg["code"])
 
-    new_btn = ttk.Button(share, text="New code", command=new_code)
-    new_btn.grid(row=4, column=2, sticky="e")
+    link(facts, "Make a new code", new_code).pack(anchor="w", pady=(4, 0))
 
-    share_btn = ttk.Button(share, text="Start sharing")
-    share_btn.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(14, 0))
-    share.columnconfigure(1, weight=1)
+    qr_box = tk.Frame(conn_row, background=CARD)
+    qr_canvas = tk.Canvas(qr_box, width=148, height=148, background=CARD,
+                          highlightthickness=0)
+    qr_canvas.pack()
+    label(qr_box, "Scan with edgeflow", "small", MUTED).pack()
 
-    # ---- tab 2: be driven by another PC -----------------------------------
-    join = ttk.Frame(nb, padding=12)
-    nb.add(join, text="Use another PC's mouse")
-    ttk.Label(join, text="Start sharing on the other PC, then type what it shows:",
-              wraplength=400).grid(row=0, column=0, columnspan=2, sticky="w")
-    ttk.Label(join, text="Address").grid(row=1, column=0, sticky="w", pady=(10, 2))
+    def draw_qr() -> None:
+        from .discovery import pair_uri
+        m = qr_matrix(pair_uri(ip_var.get(), cfg.get("port", 47821),
+                               code_var.get(), cfg["name"]))
+        if m is None:
+            return
+        qr_box.pack(side="right", anchor="n")
+        qr_canvas.delete("all")
+        _round_rect(qr_canvas, 0, 0, 148, 148, 14, fill="white", outline=LINE)
+        n = len(m)
+        cell = max(2, 124 // n)
+        off = (148 - cell * n) // 2
+        for y, row in enumerate(m):
+            for x, on in enumerate(row):
+                if on:
+                    qr_canvas.create_rectangle(off + x * cell, off + y * cell,
+                                               off + (x + 1) * cell, off + (y + 1) * cell,
+                                               fill=TEXT, width=0)
+
+    ip_var.trace_add("write", lambda *_: draw_qr())
+    code_var.trace_add("write", lambda *_: draw_qr())
+    draw_qr()
+
+    tk.Frame(conn, background=LINE, height=1).pack(fill="x", pady=(16, 10))
+    tip = tk.Frame(conn, background=CARD)
+    tip.pack(fill="x")
+    label(tip, "Mouse stuck on another screen?", "small", MUTED).pack(side="left")
+    label(tip, " Ctrl + Alt + Backspace ", "small", TEXT, "#EEF0F5").pack(
+        side="left", padx=(6, 0))
+    label(tip, "brings it back", "small", MUTED).pack(side="left", padx=(6, 0))
+
+    d_out, devbox = card(share)
+    d_out.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+    dev_head = tk.Frame(devbox, background=CARD)
+    dev_head.pack(fill="x")
+    label(dev_head, "Devices", "h2").pack(side="left")
+    dev_count = label(dev_head, "", "small", MUTED)
+    dev_count.pack(side="right")
+    dev_list = tk.Frame(devbox, background=CARD)
+    dev_list.pack(fill="x", pady=(10, 0))
+    selected = {"name": None}
+
+    # ---- layout editor: drag a device to the edge where it sits --------------
+    lay_head = tk.Frame(devbox, background=CARD)
+    lay_head.pack(fill="x", pady=(14, 0))
+    label(lay_head, "Screen layout", "h2").pack(side="left")
+    label(lay_head, "drag a device to its side", "small", MUTED).pack(side="right")
+    lay = tk.Canvas(devbox, width=300, height=150, background=CARD, highlightthickness=0)
+    lay.pack(pady=(6, 0))
+    LAY = {"cx": 150, "cy": 75, "mw": 110, "mh": 66}
+    drag: dict = {}
+
+    def chip_pos(side: str) -> tuple[float, float]:
+        cx, cy, mw, mh = LAY["cx"], LAY["cy"], LAY["mw"], LAY["mh"]
+        return {"left": (cx - mw / 2 - 42, cy), "right": (cx + mw / 2 + 42, cy),
+                "top": (cx, cy - mh / 2 - 20), "bottom": (cx, cy + mh / 2 + 20)}[side]
+
+    def draw_chip(name: str, x: float, y: float, tag: str, active: bool) -> None:
+        short = name if len(name) <= 10 else name[:9] + "…"
+        w = 18 + 7 * len(short)
+        _round_rect(lay, x - w / 2, y - 12, x + w / 2, y + 12, 12,
+                    fill=GOOD if active else ACCENT, outline="", tags=(tag, "chip"))
+        lay.create_text(x, y, text=short, fill="white", font=F["small"], tags=(tag, "chip"))
+
+    def draw_layout() -> None:
+        lay.delete("all")
+        cx, cy, mw, mh = LAY["cx"], LAY["cy"], LAY["mw"], LAY["mh"]
+        for side in ("left", "right", "top", "bottom"):
+            x, y = chip_pos(side)
+            _round_rect(lay, x - 34, y - 13, x + 34, y + 13, 13, fill="", outline=LINE,
+                        dash=(3, 3))
+        _round_rect(lay, cx - mw / 2, cy - mh / 2, cx + mw / 2, cy + mh / 2, 8,
+                    fill=OFF_SOFT, outline="#C9CED9", width=2)
+        lay.create_rectangle(cx - 10, cy + mh / 2, cx + 10, cy + mh / 2 + 6,
+                             fill="#C9CED9", width=0)
+        lay.create_text(cx, cy, text="This PC", fill=MUTED, font=F["small"])
+        for d in session.devices() if session.mode == "host" else []:
+            if d["side"]:
+                x, y = chip_pos(d["side"])
+                draw_chip(d["name"], x, y, "dev:" + d["name"], d["active"])
+
+    def lay_press(e) -> None:
+        hit = [t for i in lay.find_overlapping(e.x - 1, e.y - 1, e.x + 1, e.y + 1)
+               for t in lay.gettags(i) if t.startswith("dev:")]
+        if hit:
+            drag.update(tag=hit[0], x=e.x, y=e.y)
+            lay.tag_raise(hit[0])
+
+    def lay_motion(e) -> None:
+        if drag.get("tag"):
+            lay.move(drag["tag"], e.x - drag["x"], e.y - drag["y"])
+            drag.update(x=e.x, y=e.y)
+
+    def lay_release(e) -> None:
+        tag = drag.pop("tag", None)
+        if not tag:
+            return
+        dx, dy = e.x - LAY["cx"], (e.y - LAY["cy"]) * (LAY["mw"] / LAY["mh"])
+        side = ("right" if dx > 0 else "left") if abs(dx) >= abs(dy) else \
+            ("bottom" if dy > 0 else "top")
+        session.move_device(tag[4:], side)
+        root.after(150, lambda: (draw_layout(), render_devices(force=True)))
+
+    lay.bind("<ButtonPress-1>", lay_press)
+    lay.bind("<B1-Motion>", lay_motion)
+    lay.bind("<ButtonRelease-1>", lay_release)
+
+    def empty_state() -> None:
+        label(dev_list, "No devices yet", "h2").pack(pady=(8, 0))
+        label(dev_list, "Connected phones, tablets and PCs show up here.",
+              "small", MUTED, wraplength=250, justify="center").pack()
+
+    def device_row(d: dict) -> None:
+        on = selected["name"] == d["name"]
+        row = tk.Frame(dev_list, background=ACCENT_SOFT if on else CARD, padx=8, pady=8,
+                       cursor="hand2")
+        row.pack(fill="x", pady=2)
+        av = tk.Canvas(row, width=34, height=34, background=row["background"],
+                       highlightthickness=0)
+        av.create_oval(1, 1, 33, 33, fill=GOOD_SOFT if d["active"] else ACCENT_SOFT,
+                       width=0)
+        ink = GOOD if d["active"] else ACCENT
+        if d["platform"] == "android":          # phone / tablet outline
+            _round_rect(av, 12, 8, 22, 26, 3, fill="", outline=ink, width=2)
+            av.create_line(15.5, 23, 18.5, 23, fill=ink, width=2)
+        else:                                   # monitor outline
+            _round_rect(av, 8, 10, 26, 22, 2, fill="", outline=ink, width=2)
+            av.create_line(14, 26, 20, 26, fill=ink, width=2)
+        av.pack(side="left")
+        txt = tk.Frame(row, background=row["background"])
+        txt.pack(side="left", padx=(10, 0))
+        label(txt, d["name"], "btn", bg=row["background"]).pack(anchor="w")
+        where = ("Mouse is here now" if d["active"]
+                 else f"{d['side'].capitalize()} edge of this screen" if d["side"]
+                 else d["platform"])
+        label(txt, where, "small", GOOD if d["active"] else MUTED,
+              bg=row["background"]).pack(anchor="w")
+        for w in (row, av, txt, *txt.winfo_children()):
+            w.bind("<Button-1>", lambda e, n=d["name"]: (
+                selected.update(name=n), render_devices(force=True)))
+
+    last_devs: dict = {"key": None}
+
+    def render_devices(force: bool = False) -> None:
+        devs = session.devices() if session.mode == "host" else []
+        key = repr(devs) + repr(selected["name"])
+        if key == last_devs["key"] and not force:
+            return
+        last_devs["key"] = key
+        names = [d["name"] for d in devs]
+        if selected["name"] not in names:
+            selected["name"] = names[0] if names else None
+        for w in dev_list.winfo_children():
+            w.destroy()
+        if devs:
+            for d in devs:
+                device_row(d)
+            dev_count.configure(text=f"{len(devs)} connected")
+        else:
+            empty_state()
+            dev_count.configure(text="")
+        drop_title.configure(text=f"Send files to {selected['name']}" if selected["name"]
+                             else "Send files to a device")
+        if not drag.get("tag"):
+            draw_layout()
+
+    # ---- Quick Drop ----------------------------------------------------------------
+    q_out, quickc = card(share)
+    q_out.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+    q_left = tk.Frame(quickc, background=CARD)
+    q_left.pack(side="left", fill="x", expand=True)
+    drop_title = label(q_left, "Send files to a device", "h2")
+    drop_title.pack(anchor="w")
+    label(q_left, ("Drop files on this card" if DND_FILES else "Choose files") +
+          " - they land in the device's Downloads/edgeflow folder.", "small",
+          MUTED).pack(anchor="w", pady=(2, 0))
+    q_links = tk.Frame(q_left, background=CARD)
+    q_links.pack(anchor="w", pady=(6, 0))
+    link(q_links, "Open received files",
+         lambda: open_folder(session.agent.files_dir if session.agent
+                             else os.path.expanduser("~/Downloads/edgeflow"))
+         ).pack(side="left")
+    float_var = tk.BooleanVar(value=bool(cfg.get("quick_drop", False)))
+    if DND_FILES:
+        float_lab = link(q_links, "", lambda: float_var.set(not float_var.get()))
+        float_lab.pack(side="left", padx=(16, 0))
+    send_btn = Pill(quickc, "Choose files", kind="soft", width=130)
+    send_btn.pack(side="right")
+
+    # =============================================================== join view
+    join = tk.Frame(views, background=BG)
+    j_out, jc = card(join, fill="both", expand=True)
+    jc.columnconfigure(0, weight=1, uniform="j")
+    jc.columnconfigure(1, weight=1, uniform="j")
+    left = tk.Frame(jc, background=CARD)
+    left.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
+    right = tk.Frame(jc, background=CARD)
+    right.grid(row=0, column=1, sticky="nsew")
+
+    label(left, "Let another PC control this one", "h2").pack(anchor="w")
+    label(left, "Start sharing on the other PC, then pick it below or type what "
+                "its window shows.", "small", MUTED, wraplength=330).pack(anchor="w",
+                                                                      pady=(4, 14))
+    label(left, "ADDRESS", "small", MUTED).pack(anchor="w")
     host_var = tk.StringVar(value=cfg.get("last_host", ""))
-    ttk.Entry(join, textvariable=host_var, width=24).grid(row=1, column=1, sticky="ew",
-                                                          pady=(10, 2))
-    ttk.Label(join, text="Pairing code").grid(row=2, column=0, sticky="w", pady=2)
+    entry(left, host_var).pack(anchor="w", fill="x", pady=(2, 10))
+    label(left, "PAIRING CODE", "small", MUTED).pack(anchor="w")
     jcode_var = tk.StringVar()
-    ttk.Entry(join, textvariable=jcode_var, width=24).grid(row=2, column=1, sticky="ew",
-                                                           pady=2)
-    join_btn = ttk.Button(join, text="Connect")
-    join_btn.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(14, 0))
-    join.columnconfigure(1, weight=1)
+    entry(left, jcode_var).pack(anchor="w", fill="x", pady=(2, 14))
+    join_btn = Pill(left, "Connect", width=140, height=40)
+    join_btn.pack(anchor="w")
 
-    # ---- status, devices, log ----------------------------------------------
-    status_var = tk.StringVar(value="Not sharing.")
-    ttk.Label(outer, textvariable=status_var, style="Head.TLabel",
-              wraplength=420).pack(anchor="w", pady=(14, 4))
-    ttk.Label(outer, text="Connected devices").pack(anchor="w")
-    devices = tk.Listbox(outer, height=4, activestyle="none")
-    devices.pack(fill="x", pady=(2, 10))
-    ttk.Label(outer, text="Activity").pack(anchor="w")
-    log_box = tk.Text(outer, height=8, wrap="word", state="disabled", font=base,
-                      relief="flat", padx=6, pady=4)
-    log_box.pack(fill="both", expand=True, pady=(2, 0))
+    fh = tk.Frame(right, background=CARD)
+    fh.pack(fill="x")
+    label(fh, "PCs on this Wi-Fi", "h2").pack(side="left")
+    find_lab = link(fh, "Search again", lambda: on_find())
+    find_lab.pack(side="right")
+    found_list = tk.Frame(right, background=CARD)
+    found_list.pack(fill="both", expand=True, pady=(10, 0))
+    found: list[dict] = []
+
+    def render_found(searching: bool = False) -> None:
+        for w in found_list.winfo_children():
+            w.destroy()
+        if searching:
+            label(found_list, "Searching...", "small", MUTED).pack(anchor="w")
+            return
+        if not found:
+            label(found_list, "No PCs found yet. Is edgeflow sharing on the other PC, "
+                              "on the same Wi-Fi?", "small", MUTED,
+                  wraplength=300).pack(anchor="w")
+            return
+        for d in found:
+            on = host_var.get() == d["address"]
+            row = tk.Frame(found_list, background=ACCENT_SOFT if on else CARD,
+                           padx=10, pady=8, cursor="hand2")
+            row.pack(fill="x", pady=2)
+            label(row, d["name"], "btn", bg=row["background"]).pack(anchor="w")
+            label(row, f"{d['address']} - {d['platform']}", "small", MUTED,
+                  bg=row["background"]).pack(anchor="w")
+            for w in (row, *row.winfo_children()):
+                w.bind("<Button-1>", lambda e, a=d["address"]: (host_var.set(a),
+                                                                render_found()))
+
+    # =========================================================== settings view
+    settings = tk.Frame(views, background=BG)
+    settings.columnconfigure(0, weight=1, uniform="s")
+    settings.columnconfigure(1, weight=1, uniform="s")
+    s_out, sc_card = card(settings)
+    s_out.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(0, 8))
+    label(sc_card, "Keyboard shortcuts", "h2").pack(anchor="w")
+    label(sc_card, "Hold Ctrl + Alt and press the key.", "small", MUTED).pack(
+        anchor="w", pady=(2, 10))
+    sc_cfg = cfg.setdefault("shortcuts", {})
+
+    class Switch(tk.Canvas):
+        def __init__(self, parent, value: bool, on_change):
+            super().__init__(parent, width=40, height=22, background=CARD,
+                             highlightthickness=0, cursor="hand2")
+            self.value, self.on_change = value, on_change
+            self.bind("<Button-1>", self.flip)
+            self.draw()
+
+        def draw(self):
+            self.delete("all")
+            c = ACCENT if self.value else "#C9CED9"
+            _round_rect(self, 1, 1, 39, 21, 10, fill=c, outline=c)
+            x = 28 if self.value else 12
+            self.create_oval(x - 8, 3, x + 8, 19, fill="white", width=0)
+
+        def flip(self, _e=None):
+            self.value = not self.value
+            self.draw()
+            self.on_change(self.value)
+
+    SC_ROWS = (("return", "Backspace", "Bring the mouse back to this PC"),
+               ("switch", "1 - 9", "Jump to device 1-9 (again: come back)"),
+               ("quickdrop", "D", "Show or hide the floating drop zone"),
+               ("capture", "S", "Phone screenshot, saved on this PC"),
+               ("copycode", "V", "Copy the code from a phone notification"))
+
+    def set_shortcut(key: str, val: bool) -> None:
+        sc_cfg[key] = val
+        config.save(cfg)
+        if session.agent is not None:
+            session.agent.shortcuts[key] = val
+
+    for key, combo, desc in SC_ROWS:
+        row = tk.Frame(sc_card, background=CARD)
+        row.pack(fill="x", pady=5)
+        label(row, f" {combo} ", "small", TEXT, "#EEF0F5", width=10,
+              anchor="center").pack(side="left")
+        label(row, desc, "small", TEXT).pack(side="left", padx=(10, 0))
+        Switch(row, bool(sc_cfg.get(key, True)),
+               lambda v, k=key: set_shortcut(k, v)).pack(side="right")
+    label(sc_card, "Keys typed while the mouse is on a phone also control it: "
+                   "Alt+Up/Down volume, Alt+Shift+Up/Down brightness, Alt+Tab recent "
+                   "apps, PrintScreen screenshot, Esc back, Ctrl+A/C/X/V/Z editing. "
+                   "Hold the right button and draw for gestures.",
+          "small", MUTED, wraplength=360).pack(anchor="w", pady=(12, 0))
+
+    f_out, fc = card(settings)
+    f_out.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+    label(fc, "Received files", "h2").pack(anchor="w")
+    files_var = tk.StringVar(value=cfg.get("files_dir") or
+                             os.path.expanduser("~/Downloads/edgeflow"))
+    label(fc, textvariable=files_var, font="small", fg=MUTED, wraplength=320).pack(
+        anchor="w", pady=(4, 8))
+
+    def change_folder() -> None:
+        from tkinter import filedialog
+        d = filedialog.askdirectory(initialdir=files_var.get(),
+                                    title="Where should received files go?")
+        if d:
+            cfg["files_dir"] = d
+            config.save(cfg)
+            files_var.set(d)
+            if session.agent is not None:
+                session.agent.files_dir = d
+
+    fr = tk.Frame(fc, background=CARD)
+    fr.pack(anchor="w")
+    Pill(fr, "Change folder", change_folder, kind="ghost", width=130, height=32).pack(
+        side="left")
+    Pill(fr, "Open", lambda: open_folder(files_var.get()), kind="ghost", width=80,
+         height=32).pack(side="left", padx=(8, 0))
+
+    g_out, gc = card(settings)
+    g_out.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(16, 0))
+    label(gc, "General", "h2").pack(anchor="w", pady=(0, 6))
+
+    def pref_row(parent, key: str, text: str, default: bool) -> None:
+        row = tk.Frame(parent, background=CARD)
+        row.pack(fill="x", pady=5)
+        label(row, text, "small").pack(side="left")
+
+        def chg(v: bool) -> None:
+            cfg[key] = v
+            config.save(cfg)
+        Switch(row, bool(cfg.get(key, default)), chg).pack(side="right")
+
+    pref_row(gc, "autostart_share", "Start sharing when edgeflow opens", True)
+    pref_row(gc, "show_notifications", "Show phone notifications on this PC", True)
+    settings.rowconfigure(0, weight=1)
+
+    # ---- toasts (phone notifications, received screenshots) ------------------
+    toasts: list = []
+
+    def toast(title: str, text: str, actions=(), reply=None, timeout=9000) -> None:
+        win = tk.Toplevel(root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(background=LINE)
+        inner = tk.Frame(win, background=CARD, padx=14, pady=12)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        top = tk.Frame(inner, background=CARD)
+        top.pack(fill="x")
+        label(top, title, "btn").pack(side="left")
+        x = label(top, "×", "h2", MUTED, cursor="hand2")
+        x.pack(side="right")
+        label(inner, text, "small", MUTED, wraplength=300).pack(anchor="w", pady=(4, 0))
+        row = tk.Frame(inner, background=CARD)
+        row.pack(anchor="w", pady=(8, 0))
+        state = {"hold": False}
+
+        def close() -> None:
+            if win in toasts:
+                toasts.remove(win)
+            win.destroy()
+            place()
+
+        x.bind("<Button-1>", lambda e: close())
+        for text_, fn in actions:
+            Pill(row, text_, lambda f=fn: (f(), close()), kind="soft", width=110,
+                 height=30).pack(side="left", padx=(0, 8))
+        if reply is not None:
+            rv = tk.StringVar()
+            box = entry(inner, rv, width=30)
+
+            def send_reply() -> None:
+                if rv.get().strip():
+                    reply(rv.get().strip())
+                close()
+
+            def open_reply() -> None:
+                state["hold"] = True
+                box.pack(fill="x", pady=(8, 0))
+                box.winfo_children()[0].focus_set()
+                box.winfo_children()[0].bind("<Return>", lambda e: send_reply())
+                win.attributes("-topmost", True)
+                win.focus_force()
+                place()
+
+            Pill(row, "Reply", open_reply, kind="ghost", width=80, height=30).pack(
+                side="left")
+        toasts.append(win)
+        place()
+        root.after(timeout, lambda: (not state["hold"] and win.winfo_exists()) and close())
+
+    def place() -> None:
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        y = sh - 60
+        for w in reversed(toasts):
+            w.update_idletasks()
+            h = w.winfo_reqheight()
+            y -= h + 10
+            w.geometry(f"340x{h}+{sw - 360}+{max(10, y)}")
+
+    def show_notification(name: str, info: dict) -> None:
+        if not cfg.get("show_notifications", True):
+            return
+        acts = []
+        if info.get("code"):
+            code = info["code"]
+            acts.append((f"Copy {code}", lambda: (root.clipboard_clear(),
+                                                   root.clipboard_append(code))))
+        rep_fn = None
+        if info.get("reply") and session.agent is not None:
+            rep_fn = lambda text: session.agent.reply_notification(  # noqa: E731
+                info["peer_id"], info["key"], text)
+        toast(f"{info.get('app') or name}: {info.get('title', '')}",
+              info.get("text", ""), acts, rep_fn)
+
+    def show_file(path: str) -> None:
+        name = os.path.basename(path)
+        kind = "Screenshot" if name.lower().startswith("screenshot") else "File"
+        toast(f"{kind} received", name,
+              [("Open", lambda: open_folder(os.path.dirname(path)))])
+
+    session.on_notify = lambda name, info: results.put(("notify", (name, info)))
+    session.on_file = lambda path: results.put(("file", path))
+    session.on_shortcut = lambda name: results.put(("shortcut", name))
+
+    # ---- activity --------------------------------------------------------------------
+    foot = tk.Frame(body, background=BG)
+    foot.pack(fill="x", pady=(12, 0))
+    status_line = label(foot, "", "small", MUTED, bg=BG)
+    status_line.pack(side="left")
+    act_lab = link(foot, "Show activity", lambda: toggle_activity(), bg=BG)
+    act_lab.pack(side="right")
+    log_box = tk.Text(body, height=7, wrap="word", state="disabled", font=F["mono"],
+                      relief="flat", background=CARD, foreground=MUTED, padx=10, pady=8,
+                      highlightthickness=1, highlightbackground=LINE)
+
+    def toggle_activity() -> None:
+        if log_box.winfo_ismapped():
+            log_box.pack_forget()
+            act_lab.configure(text="Show activity")
+        else:
+            log_box.pack(fill="x", pady=(6, 0))
+            act_lab.configure(text="Hide activity")
 
     def append_log(line: str) -> None:
         line = line.replace("[edgeflow] ", "")
@@ -238,33 +913,40 @@ def run() -> int:
         log_box.insert("end", line + "\n")
         log_box.see("end")
         log_box.configure(state="disabled")
+        status_line.configure(text=line[:110])
 
-    def set_busy(busy: bool) -> None:
-        for b in (share_btn, join_btn, new_btn):
-            b.state(["disabled"] if busy else ["!disabled"])
+    def show_view() -> None:
+        for v in (share, join, settings):
+            v.pack_forget()
+        {"share": share, "join": join, "settings": settings}[mode["view"]].pack(
+            fill="both", expand=True)
+        refresh_buttons()
+
+    # ---- behaviour ---------------------------------------------------------------------
+    busy = {"on": False}
 
     def refresh_buttons() -> None:
-        set_busy(False)
+        b = busy["on"]
         if session.mode == "host":
-            share_btn.configure(text="Stop sharing")
-            join_btn.state(["disabled"])
-            status_var.set("Sharing. Move the mouse off a screen edge to reach a "
-                           "connected device.")
+            draw_status("Sharing", True)
+            main_btn.config_(text="Stop sharing", kind="danger", enabled=not b)
         elif session.mode == "join":
-            join_btn.configure(text="Disconnect")
-            share_btn.state(["disabled"])
-            status_var.set("Connected. The other PC's mouse can now reach this screen.")
+            draw_status(f"Connected to {cfg.get('last_host', 'PC')}", True)
+            main_btn.config_(text="Disconnect", kind="danger", enabled=not b)
         else:
-            share_btn.configure(text="Start sharing")
-            join_btn.configure(text="Connect")
-            status_var.set("Not sharing.")
-
-    # Worker threads never touch tk: they post results here and tick() applies
-    # them on the UI thread.
-    results: queue.Queue = queue.Queue()
+            draw_status("Not sharing", False)
+            main_btn.config_(text="Start sharing" if mode["view"] == "share" else
+                             "Start sharing", kind="primary", enabled=not b)
+        join_btn.config_(text="Disconnect" if session.mode == "join" else "Connect",
+                         enabled=not b and session.mode != "host")
+        send_btn.config_(enabled=not b and session.mode == "host")
+        if DND_FILES:
+            float_lab.configure(text=("Hide" if float_var.get() else "Show") +
+                                " floating drop zone")
 
     def in_background(work, done_msg: str) -> None:
-        set_busy(True)
+        busy["on"] = True
+        refresh_buttons()
 
         def worker() -> None:
             try:
@@ -276,34 +958,105 @@ def run() -> int:
 
         threading.Thread(target=worker, name="ef-gui-work", daemon=True).start()
 
-    def on_share() -> None:
-        if session.mode == "host":
-            session.stop()
-            refresh_buttons()
-            append_log("stopped sharing")
-            return
+    def start_share() -> None:
         ip_var.set(local_ip())
         in_background(lambda: session.start_host(cfg),
-                      f"ready: on the phone type {ip_var.get()} and {cfg['code']}")
+                      f"ready: on the phone pick this PC, or type {ip_var.get()} "
+                      f"and {cfg['code']}")
+
+    def on_main() -> None:
+        if session.mode is not None:
+            was = session.mode
+            session.stop()
+            append_log("stopped sharing" if was == "host" else "disconnected")
+            refresh_buttons()
+            render_devices(force=True)
+            return
+        if mode["view"] == "join":
+            on_join()
+        else:
+            start_share()
 
     def on_join() -> None:
         if session.mode == "join":
-            session.stop()
-            refresh_buttons()
-            append_log("disconnected")
+            on_main()
             return
         host = host_var.get().strip()
         code = jcode_var.get().strip()
         if not host or not code:
-            messagebox.showwarning("edgeflow", "Type the other PC's address and "
-                                               "pairing code first.")
+            messagebox.showwarning("edgeflow", "Pick a PC (or type its address) and "
+                                               "type its pairing code first.")
             return
         cfg["last_host"] = host
         config.save(cfg)
         in_background(lambda: session.start_join(cfg, host, code), f"connected to {host}")
 
-    share_btn.configure(command=on_share)
-    join_btn.configure(command=on_join)
+    def send_paths(paths: list[str]) -> None:
+        paths = [p for p in paths if os.path.isfile(p)]
+        if not paths:
+            return
+        to = selected["name"]
+        if session.mode != "host" or not to:
+            messagebox.showinfo("edgeflow", "Connect a phone or tablet first.")
+            return
+        append_log(f"sending {len(paths)} file(s) to {to}...")
+        in_background(lambda: session.send_files(paths, to),
+                      f"sent {len(paths)} file(s) to {to}")
+
+    def choose_files() -> None:
+        from tkinter import filedialog
+        paths = filedialog.askopenfilenames(title="Send files to your device")
+        if paths:
+            send_paths(list(paths))
+
+    def on_drop(event) -> None:
+        send_paths(list(root.tk.splitlist(event.data)))
+
+    quick: dict = {}
+
+    def toggle_quick_drop(*_a) -> None:
+        cfg["quick_drop"] = bool(float_var.get())
+        config.save(cfg)
+        refresh_buttons()
+        win = quick.pop("win", None)
+        if win is not None:
+            win.destroy()
+        if not float_var.get() or not DND_FILES:
+            return
+        win = tk.Toplevel(root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(background=ACCENT)
+        sw = root.winfo_screenwidth()
+        win.geometry(f"132x64+{sw - 160}+{int(root.winfo_screenheight() * 0.4)}")
+        lab = tk.Label(win, text="Drop to send\n↓", background=ACCENT,
+                       foreground="white", font=F["btn"])
+        lab.pack(fill="both", expand=True)
+        lab.drop_target_register(DND_FILES)
+        lab.dnd_bind("<<Drop>>", on_drop)
+        lab.bind("<ButtonPress-1>", lambda e: quick.update(dx=e.x, dy=e.y))
+        lab.bind("<B1-Motion>", lambda e: win.geometry(
+            f"+{e.x_root - quick.get('dx', 0)}+{e.y_root - quick.get('dy', 0)}"))
+        quick["win"] = win
+
+    def on_find() -> None:
+        render_found(searching=True)
+
+        def work() -> None:
+            from .discovery import discover
+            results.put(("found", discover(timeout=1.5)))
+
+        threading.Thread(target=work, name="ef-find", daemon=True).start()
+
+    main_btn.command = on_main
+    join_btn.command = on_join
+    send_btn.command = choose_files
+    if DND_FILES:
+        for w in (q_out, quickc, q_left):
+            w.drop_target_register(DND_FILES)
+            w.dnd_bind("<<Drop>>", on_drop)
+        float_var.trace_add("write", toggle_quick_drop)
+        root.after(600, toggle_quick_drop)
 
     def tick() -> None:
         try:
@@ -314,6 +1067,25 @@ def run() -> int:
         try:
             while True:
                 kind, msg = results.get_nowait()
+                if kind == "notify":
+                    show_notification(*msg)
+                    continue
+                if kind == "file":
+                    show_file(msg)
+                    continue
+                if kind == "shortcut":
+                    if msg == "quickdrop" and DND_FILES:
+                        float_var.set(not float_var.get())
+                    elif msg == "quickdrop":
+                        append_log("drag and drop is not available in this build")
+                    continue
+                if kind == "found":
+                    found[:] = [d for d in msg if d["address"] != ip_var.get()]
+                    if len(found) == 1 and not host_var.get():
+                        host_var.set(found[0]["address"])
+                    render_found()
+                    continue
+                busy["on"] = False
                 refresh_buttons()
                 if kind == "ok":
                     append_log(msg)
@@ -321,22 +1093,26 @@ def run() -> int:
                     messagebox.showerror("edgeflow", msg)
         except queue.Empty:
             pass
-        rows = session.peers()
-        if list(devices.get(0, "end")) != rows:
-            devices.delete(0, "end")
-            for r in rows or (["(none yet)"] if session.mode == "host" else []):
-                devices.insert("end", r)
+        render_devices()
         root.after(400, tick)
 
     def on_close() -> None:
+        win = quick.pop("win", None)
+        if win is not None:
+            win.destroy()
         session.stop()
         remove_listener(logs.put)
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
-    refresh_buttons()
+    draw_seg()
+    show_view()
+    render_devices(force=True)
+    render_found()
     tick()
     # Opening the app means "I want to share": start straight away.
-    root.after(300, on_share)
+    if cfg.get("autostart_share", True):
+        root.after(300, start_share)
+    root.after(800, on_find)
     root.mainloop()
     return 0
