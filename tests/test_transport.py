@@ -124,6 +124,86 @@ class TestPairing(unittest.TestCase):
         finally:
             c.close()
 
+    def test_big_upload_while_input_flows_both_ways(self):
+        """A file transfer must not drop or stall input events (and vice versa)."""
+        c = transport.connect("127.0.0.1", self.port, "482-913", me("phone"), use_tls=True)
+        back = []
+        c.on_msg = lambda conn, m: back.append(m)
+        c.start()
+        try:
+            for _ in range(100):
+                if self.conns:
+                    break
+                time.sleep(0.02)
+            server_side = self.conns[0]
+            blob = os.urandom(4_000_000)
+            t = threading.Thread(target=lambda: server_side.send(P.FILE_DATA, {"i": 9}, blob))
+            t.start()
+            for i in range(300):
+                c.send(P.INPUT, {"e": "m", "x": i / 300, "y": 0.5})
+            t.join(30)
+            for _ in range(600):
+                if len([m for m in self.got if m.type == P.INPUT]) >= 300 and \
+                        any(m.type == P.FILE_DATA for m in back):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len([m for m in self.got if m.type == P.INPUT]), 300)
+            files = [m for m in back if m.type == P.FILE_DATA]
+            self.assertEqual(len(files), 1, "4 MB payload lost")
+            self.assertEqual(files[0].payload, blob)
+        finally:
+            c.close()
+
+    def test_send_survives_a_receiver_that_pauses(self):
+        """A busy receiver (here: 2 s pause) must slow a big send down, not
+        make it fail. The old reader set a 1 s socket timeout that also applied
+        to sendall, so the file was silently dropped."""
+        c = transport.connect("127.0.0.1", self.port, "482-913", me("phone"), use_tls=True)
+        c.start()
+        try:
+            for _ in range(100):
+                if self.conns:
+                    break
+                time.sleep(0.02)
+            server_side = self.conns[0]
+            orig = server_side.on_msg
+            paused = []
+
+            def slow(conn, m):
+                if not paused:
+                    paused.append(1)
+                    time.sleep(2.0)          # receiver stops reading for 2 s
+                orig(conn, m)
+            server_side.on_msg = slow
+            c.send(P.INPUT, {"e": "m", "x": 0.1, "y": 0.1})
+            time.sleep(0.1)
+            blob = os.urandom(8_000_000)
+            self.assertTrue(c.send(P.FILE_DATA, {"i": 3}, blob), "send reported failure")
+            for _ in range(600):
+                if any(m.type == P.FILE_DATA for m in self.got):
+                    break
+                time.sleep(0.05)
+            files = [m for m in self.got if m.type == P.FILE_DATA]
+            self.assertEqual(len(files), 1, "8 MB payload lost behind a paused receiver")
+            self.assertEqual(files[0].payload, blob)
+        finally:
+            c.close()
+
+    def test_plain_client_that_pings_first_is_not_delayed(self):
+        """The Android app sends PING first so a TLS host needn't wait."""
+        import socket as _s
+        from edgeflow import protocol as P
+        t0 = time.monotonic()
+        raw = _s.create_connection(("127.0.0.1", self.port), timeout=5)
+        try:
+            raw.sendall(P.pack(P.PING))
+            peer = transport._client_handshake(raw, P.FrameReader(),
+                                               P.pairing_key("482-913"), me("phone"))
+            self.assertEqual(peer.name, "host")
+            self.assertLess(time.monotonic() - t0, 1.5)
+        finally:
+            raw.close()
+
     def test_plain_client_wrong_code_still_rejected(self):
         with self.assertRaises(Exception):
             transport.connect("127.0.0.1", self.port, "000-000", me("phone"), use_tls=False)

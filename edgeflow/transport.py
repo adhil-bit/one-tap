@@ -8,6 +8,7 @@ Both roles share the same handshake shape:
 """
 from __future__ import annotations
 
+import select
 import socket
 import ssl
 import threading
@@ -20,9 +21,12 @@ from . import tlsutil
 from .util import emit
 
 HANDSHAKE_TIMEOUT = 8.0
-# A TLS client speaks first (ClientHello, first byte 0x16); a plain client
-# waits for our challenge. This is how long we wait to tell them apart.
-PLAIN_SNIFF_TIMEOUT = 1.0
+# A TLS client speaks first (ClientHello, first byte 0x16). The Android app
+# (plain TCP) sends a PING frame straight away (first byte 0x00), so it is told
+# apart at once. Older apps send nothing and wait for our challenge: they are
+# recognised when this timeout runs out. It must be generous - at 1 s a busy CI
+# runner once took longer to send its ClientHello and was mistaken for plain.
+PLAIN_SNIFF_TIMEOUT = 3.0
 
 
 def _client_speaks_tls(raw) -> bool:
@@ -76,7 +80,12 @@ class Connection:
         self.fingerprint = fingerprint
         # Keep the handshake reader: it may already hold pipelined frames.
         self.reader = reader or P.FrameReader()
-        self._sendlock = threading.Lock()
+        self._sendlock = threading.Lock()   # one sender at a time
+        # One TLS object must never be read and written by two threads at once
+        # (OpenSSL doesn't allow it), so every recv/send on the socket holds
+        # this lock. The socket is non-blocking: nobody holds the lock while
+        # waiting, so a long upload can't starve input events or vice versa.
+        self._io = threading.Lock()
         self._closed = threading.Event()
         self.on_msg: OnMsg | None = None
         self.on_close: OnClose | None = None
@@ -92,11 +101,22 @@ class Connection:
     def _loop(self) -> None:
         reason = "closed"
         try:
-            self.sock.settimeout(1.0)
+            self.sock.setblocking(False)
             while not self._closed.is_set():
+                pending = getattr(self.sock, "pending", lambda: 0)
+                if not pending():
+                    try:
+                        ready, _, _ = select.select([self.sock], [], [], 0.5)
+                    except (OSError, ValueError):
+                        reason = "socket closed"
+                        break
+                    if not ready:
+                        continue
                 try:
-                    chunk = self.sock.recv(65536)
-                except socket.timeout:
+                    with self._io:
+                        chunk = self.sock.recv(65536)
+                except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError,
+                        InterruptedError):
                     continue
                 except OSError as exc:
                     reason = f"socket error: {exc}"
@@ -132,11 +152,42 @@ class Connection:
         data = P.pack(mtype, header, payload)
         try:
             with self._sendlock:
-                self.sock.sendall(data)
+                self._send_all(data)
             return True
         except OSError:
             self.close()
             return False
+
+    SEND_STALL = 30.0   # give up when the peer accepts nothing for this long
+
+    def _send_all(self, data: bytes, stall: float | None = None,
+                  closing: bool = False) -> None:
+        limit = self.SEND_STALL if stall is None else stall
+        view = memoryview(data)
+        stalled_since = time.monotonic()
+        while view:
+            if not closing and self._closed.is_set() and len(view) == len(data):
+                raise OSError("connection closed")
+            sent = 0
+            want_read = False
+            try:
+                with self._io:
+                    sent = self.sock.send(view)
+            except ssl.SSLWantReadError:
+                want_read = True
+            except (ssl.SSLWantWriteError, BlockingIOError, InterruptedError):
+                pass
+            if sent:
+                view = view[sent:]
+                stalled_since = time.monotonic()
+                continue
+            if time.monotonic() - stalled_since > limit:
+                raise OSError("send stalled")
+            try:
+                select.select([self.sock] if want_read else [],
+                              [] if want_read else [self.sock], [], 0.5)
+            except (OSError, ValueError) as exc:
+                raise OSError("socket closed") from exc
 
     def join(self, timeout: float = 1.0) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -147,8 +198,12 @@ class Connection:
             return
         self._closed.set()
         try:
-            with self._sendlock:
-                self.sock.sendall(P.pack(P.BYE, {"why": why}))
+            # best effort, and never wait long for a sender that is mid-upload
+            if self._sendlock.acquire(timeout=0.5):
+                try:
+                    self._send_all(P.pack(P.BYE, {"why": why}), stall=1.0, closing=True)
+                finally:
+                    self._sendlock.release()
         except OSError:
             pass
         try:
