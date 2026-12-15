@@ -102,6 +102,11 @@ jobs:
           "$BIN" gui --check
           echo "binary works: $BIN"
 
+      - name: End-to-end with a simulated tablet (packaged binary)
+        if: matrix.name != 'linux-x86_64'
+        shell: bash
+        run: python tools/ci_e2e_host.py "dist/edgeflow-${{ matrix.name }}${{ matrix.exe }}"
+
       - name: Build Windows installer
         if: matrix.os == 'windows-latest'
         shell: pwsh
