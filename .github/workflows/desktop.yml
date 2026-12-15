@@ -19,7 +19,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Oldest supported runner on purpose: a PyInstaller binary only runs on
+          # systems with at least the glibc it was built against. Built on the
+          # newest image it needed GLIBC_2.42 and failed on Ubuntu 24.04.
+          - os: ubuntu-22.04
             name: linux-x86_64
             exe: ""
           - os: windows-latest
@@ -37,7 +40,7 @@ jobs:
           python-version: "3.12"
 
       - name: Tk for the desktop window (Linux)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.name == 'linux-x86_64'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libtk8.6 libtcl8.6
 
       - name: Install build dependencies
@@ -99,7 +102,7 @@ jobs:
           Get-Item dist\edgeflow-setup.exe
 
       - name: Build .deb (Ubuntu)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.name == 'linux-x86_64'
         shell: bash
         run: |
           set -e
