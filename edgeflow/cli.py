@@ -59,6 +59,12 @@ def cmd_host(args, cfg) -> int:
     from .gui import WAYLAND_HELP, on_wayland
     if on_wayland():
         log("WARNING: " + WAYLAND_HELP)
+    from . import macperm
+    st = macperm.status()
+    if st is not None and not all(st.values()):
+        macperm.request()
+        log(f"WARNING: allow {macperm.missing_text(st)} for edgeflow in System Settings "
+            "→ Privacy & Security, or the mouse can't be shared")
     if args.audio:
         agent.enable_audio(device=args.audio_device, target_ms=args.audio_buffer)
         if agent.audio_tx is not None:

@@ -1,0 +1,78 @@
+#!/bin/sh
+# edgeflow system setup on Ubuntu/Debian. Run as root: by the .deb at install
+# time, or through pkexec from the edgeflow window ("Switch to Xorg").
+#
+#   apply    use Xorg at login + open edgeflow's firewall ports
+#   xorg     only switch the login screen (GDM) to Xorg
+#   firewall only add the ufw rules
+#   revert   undo exactly what this script changed (run on uninstall)
+#
+# Why: on Wayland, Ubuntu doesn't tell apps where the mouse is at the screen
+# edge, so it can't cross to other devices. And with ufw active, phones can't
+# find or reach the PC. Everything changed is recorded in $STATE so uninstalling
+# puts it back - and rules the user had added themselves are left alone.
+set -u
+CONF="${EDGEFLOW_GDM_CONF:-/etc/gdm3/custom.conf}"
+STATE="${EDGEFLOW_STATE_DIR:-/var/lib/edgeflow}"
+UFW="${EDGEFLOW_UFW:-ufw}"
+RULES="47820:47822/udp 47821/tcp"
+
+xorg() {
+    if [ ! -f "$CONF" ]; then
+        echo "edgeflow: no GDM config ($CONF) - pick an Xorg session at login if the mouse can't cross"
+        return 0
+    fi
+    if grep -Eq '^[[:space:]]*WaylandEnable[[:space:]]*=[[:space:]]*false' "$CONF"; then
+        echo "edgeflow: login screen already uses Xorg"
+        return 0
+    fi
+    [ -f "$CONF.edgeflow-bak" ] || cp -p "$CONF" "$CONF.edgeflow-bak"
+    if grep -Eq '^[#[:space:]]*WaylandEnable[[:space:]]*=' "$CONF"; then
+        sed -i -E 's/^[#[:space:]]*WaylandEnable[[:space:]]*=.*/WaylandEnable=false/' "$CONF"
+    elif grep -q '^\[daemon\]' "$CONF"; then
+        sed -i '/^\[daemon\]/a WaylandEnable=false' "$CONF"
+    else
+        printf '\n[daemon]\nWaylandEnable=false\n' >> "$CONF"
+    fi
+    mkdir -p "$STATE" && touch "$STATE/xorg"
+    echo "edgeflow: Ubuntu will use Xorg after you restart (needed for the mouse to cross to your devices)."
+}
+
+firewall() {
+    command -v "$UFW" >/dev/null 2>&1 || return 0
+    mkdir -p "$STATE"
+    for rule in $RULES; do
+        if "$UFW" show added 2>/dev/null | grep -q "allow $rule"; then
+            continue                                   # the user's own rule: leave it
+        fi
+        if "$UFW" allow "$rule" comment edgeflow >/dev/null 2>&1; then
+            echo "$rule" >> "$STATE/ufw"
+        fi
+    done
+    [ -f "$STATE/ufw" ] && echo "edgeflow: opened firewall ports $(tr '\n' ' ' < "$STATE/ufw")"
+    return 0
+}
+
+revert() {
+    if [ -f "$STATE/xorg" ] && [ -f "$CONF" ]; then
+        sed -i -E 's/^WaylandEnable=false/#WaylandEnable=false/' "$CONF"
+        rm -f "$STATE/xorg"
+        echo "edgeflow: login screen back to its default (Wayland) after a restart"
+    fi
+    if [ -f "$STATE/ufw" ]; then
+        while read -r rule; do
+            [ -n "$rule" ] && "$UFW" delete allow "$rule" >/dev/null 2>&1
+        done < "$STATE/ufw"
+        rm -f "$STATE/ufw"
+        echo "edgeflow: removed its firewall rules"
+    fi
+    return 0
+}
+
+case "${1:-apply}" in
+    apply) xorg; firewall ;;
+    xorg) xorg ;;
+    firewall) firewall ;;
+    revert) revert ;;
+    *) echo "usage: $0 apply|xorg|firewall|revert" >&2; exit 2 ;;
+esac
