@@ -87,6 +87,14 @@ class TestX11EndToEnd(unittest.TestCase):
         self.keys("KEY_A")
         self.assertTrue(wait_for(lambda: any(
             m.type == "in" and m.get("k") == "KEY_A" for m in self.frames)))
+        # the laptop's own pointer stays frozen in the middle while on the tablet
+        time.sleep(0.2)
+        cx, cy = self.w // 2, self.h // 2
+        px, py = self.drv.pointer()
+        self.assertLessEqual(abs(px - cx) + abs(py - cy), 2,
+                             f"laptop cursor wandered to {(px, py)}")
+        self.assertTrue(self.be._cursor_hidden or self.be._xfixes is False,
+                        "laptop cursor not hidden")
 
     def test_hotkeys_and_coming_home(self):
         self.cross_left()

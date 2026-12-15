@@ -284,5 +284,55 @@ class TestParkWarpIsNotMotion(unittest.TestCase):
             host.stop()
 
 
+class TestSpeakerSync(unittest.TestCase):
+    def test_audio_reaches_a_device_that_joined_first(self):
+        import socket as _s
+        from edgeflow import audio as A
+        tmp = tempfile.mkdtemp(prefix="edgeflow-test-")
+        host = Agent(PeerInfo("h1", "desk", "linux", 1920, 1080), FakeBackend(1920, 1080),
+                     "482-913", port=0, cert_dir=tmp)
+        host._start_clip_watch = lambda broadcast: None
+        host._start_beacon = lambda port: None
+        port = host.start_host(Layout(1920, 1080, cooldown=0.0))
+        tab = Agent(PeerInfo("t1", "tab", "android", 2136, 3200), FakeBackend(2136, 3200),
+                    "482-913", port=0, cert_dir=tmp)
+        tab._start_clip_watch = lambda broadcast: None
+        seen = []
+        orig = tab._peer_msg
+        udp = _s.socket(_s.AF_INET, _s.SOCK_DGRAM)
+        udp.bind(("127.0.0.1", 0))
+        udp.settimeout(5)
+        try:
+            conn = tab.join("127.0.0.1", port=port)
+            conn.on_msg = lambda c, m: (seen.append(m), orig(c, m))
+            self.assertTrue(wait_for(lambda: len(host.peers.by_id) == 1))
+            # speaker sync switched on AFTER the tablet joined (window toggle)
+            tone = [sys.executable, "-c",
+                    "import sys,time\nwhile True:\n sys.stdout.buffer.write(b'\\x01\\x00'*1920)"
+                    "\n sys.stdout.flush(); time.sleep(0.02)"]
+            self.assertTrue(host.enable_audio(port=udp.getsockname()[1], capture_cmd=tone))
+            self.assertTrue(wait_for(lambda: any(
+                m.type == CTRL and m.get("action") == "audio" for m in seen)),
+                "tablet was never told audio is on")
+            data, _ = udp.recvfrom(65536)
+            self.assertIsNotNone(A.Packet.unpack(data), "no audio packet reached the tablet")
+            host.disable_audio()
+            self.assertIsNone(host.audio_tx)
+        finally:
+            udp.close()
+            tab.stop()
+            host.stop()
+
+    def test_linux_capture_records_the_speakers_not_the_mic(self):
+        from unittest import mock
+        from edgeflow import audio as A
+        with mock.patch.object(A.sys, "platform", "linux"):
+            with mock.patch.object(A.shutil, "which", lambda n: n == "pw-record"):
+                cmd = " ".join(A.capture_command())
+                self.assertIn("stream.capture.sink", cmd)
+            with mock.patch.object(A.shutil, "which", lambda n: n == "parec"):
+                self.assertIn("--device=@DEFAULT_MONITOR@", A.capture_command())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -507,6 +507,15 @@ class Agent:
                 self.audio_tx = None
                 return False
             log(f"audio: capturing and sending to UDP port {self.audio_port}")
+            # devices that joined before audio was switched on
+            for conn in list(self.peers.by_id.values()):
+                target = self._peer_addr(conn)
+                if target not in self.audio_tx.targets:
+                    self.audio_tx.targets.append(target)
+                conn.send(CTRL, {"action": "audio", "port": self.audio_port,
+                                 "rate": self.audio_tx.rate,
+                                 "channels": self.audio_tx.channels,
+                                 "device": conn.peer.name})
             self._start_tsync()
             return True
         try:
@@ -519,6 +528,12 @@ class Agent:
         self.audio_rx.start()
         log(f"audio: listening on UDP port {self.audio_port}")
         return True
+
+    def disable_audio(self) -> None:
+        if self.audio_tx is not None:
+            self.audio_tx.stop()
+            self.audio_tx = None
+            log("audio: stopped sharing speakers")
 
     def _start_tsync(self) -> None:
         """Periodically estimate the clock offset to each peer."""
