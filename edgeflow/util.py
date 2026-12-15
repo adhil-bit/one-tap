@@ -20,6 +20,23 @@ _closed = False
 _listeners: list = []
 
 
+def system_env() -> dict:
+    """Environment for starting system programs (ffmpeg, pw-record, xdg-open).
+
+    A PyInstaller build points LD_LIBRARY_PATH at its bundled libraries; a
+    system program started with that can load the wrong versions and fail.
+    PyInstaller keeps the original value in LD_LIBRARY_PATH_ORIG."""
+    import os
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        orig = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if orig:
+            env["LD_LIBRARY_PATH"] = orig
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
 def add_listener(fn) -> None:
     """Also hand every log line to fn (the desktop window shows them)."""
     _listeners.append(fn)
