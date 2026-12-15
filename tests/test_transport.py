@@ -124,6 +124,21 @@ class TestPairing(unittest.TestCase):
         finally:
             c.close()
 
+    def test_plain_client_that_pings_first_is_not_delayed(self):
+        """The Android app sends PING first so a TLS host needn't wait."""
+        import socket as _s
+        from edgeflow import protocol as P
+        t0 = time.monotonic()
+        raw = _s.create_connection(("127.0.0.1", self.port), timeout=5)
+        try:
+            raw.sendall(P.pack(P.PING))
+            peer = transport._client_handshake(raw, P.FrameReader(),
+                                               P.pairing_key("482-913"), me("phone"))
+            self.assertEqual(peer.name, "host")
+            self.assertLess(time.monotonic() - t0, 1.5)
+        finally:
+            raw.close()
+
     def test_plain_client_wrong_code_still_rejected(self):
         with self.assertRaises(Exception):
             transport.connect("127.0.0.1", self.port, "000-000", me("phone"), use_tls=False)

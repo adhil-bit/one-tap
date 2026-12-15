@@ -116,6 +116,10 @@ class NetClient(
         s.soTimeout = timeoutMs          // handshake must not hang forever
         socket = s
         out = s.getOutputStream()
+        // Tells a TLS-capable PC at once that this is a plain client (first
+        // byte 0x00, not a TLS ClientHello), so it doesn't wait to find out.
+        out!!.write(Wire.pack(Wire.PING))
+        out!!.flush()
         val reader = FrameReader(s.getInputStream())
 
         val challenge = readUntil(reader, Wire.CHALLENGE, timeoutMs)

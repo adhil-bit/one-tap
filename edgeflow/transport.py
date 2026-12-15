@@ -20,9 +20,12 @@ from . import tlsutil
 from .util import emit
 
 HANDSHAKE_TIMEOUT = 8.0
-# A TLS client speaks first (ClientHello, first byte 0x16); a plain client
-# waits for our challenge. This is how long we wait to tell them apart.
-PLAIN_SNIFF_TIMEOUT = 1.0
+# A TLS client speaks first (ClientHello, first byte 0x16). The Android app
+# (plain TCP) sends a PING frame straight away (first byte 0x00), so it is told
+# apart at once. Older apps send nothing and wait for our challenge: they are
+# recognised when this timeout runs out. It must be generous - at 1 s a busy CI
+# runner once took longer to send its ClientHello and was mistaken for plain.
+PLAIN_SNIFF_TIMEOUT = 3.0
 
 
 def _client_speaks_tls(raw) -> bool:
