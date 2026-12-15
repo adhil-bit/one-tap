@@ -154,7 +154,10 @@ jobs:
           gh release create latest --prerelease --title "Latest edgeflow builds" \
             --notes "Rolling build from $GITHUB_SHA. Direct downloads, no zip." || true
           files=()
-          for f in "dist/edgeflow-${{ matrix.name }}" "dist/edgeflow-${{ matrix.name }}.exe" dist/edgeflow-setup.exe "dist/edgeflow-app-${{ matrix.name }}.exe" dist/*.deb; do
+          # Only this OS's real binary name: Git Bash on Windows reports
+          # "edgeflow-windows-x86_64" as existing (it silently tries .exe),
+          # which then made `gh release upload` fail.
+          for f in "dist/edgeflow-${{ matrix.name }}${{ matrix.exe }}" dist/edgeflow-setup.exe "dist/edgeflow-app-${{ matrix.name }}.exe" dist/*.deb; do
             if [ -f "$f" ]; then files+=("$f"); fi
           done
           if [ ${#files[@]} -gt 0 ]; then
