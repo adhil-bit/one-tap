@@ -19,3 +19,6 @@ packages = [
     "edgeflow",
     "edgeflow.backends",
 ]
+
+[tool.setuptools.package-data]
+edgeflow = ["web/*"]

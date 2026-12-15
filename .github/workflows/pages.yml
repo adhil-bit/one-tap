@@ -1,0 +1,40 @@
+# Publishes the edgeflow web viewer (edgeflow/web) to GitHub Pages:
+# https://adhil-bit.github.io/one-tap/  - open it on any phone, tablet or laptop
+# to see and control a PC that has Internet access turned on.
+# One-time setup: repo Settings -> Pages -> Source: "GitHub Actions".
+name: viewer-site
+
+on:
+  push:
+    branches: [main]
+    paths: ["edgeflow/web/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Collect the viewer files
+        run: |
+          mkdir site
+          cp edgeflow/web/index.html edgeflow/web/common.js site/
+          touch site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

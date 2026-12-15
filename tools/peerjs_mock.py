@@ -1,0 +1,154 @@
+"""A local stand-in for the PeerJS signaling server (0.peerjs.com), for tests.
+
+It follows peerjs-server's behaviour: ws(s)://host/peerjs?key=&id=&token=,
+replies {"type": "OPEN"} or {"type": "ID-TAKEN"}, overwrites "src" with the
+sender's id, relays OFFER/ANSWER/CANDIDATE/LEAVE/EXPIRE to "dst", queues
+messages for a peer that isn't connected and sends EXPIRE back after 5 s.
+
+    python3 tools/peerjs_mock.py 9000
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from edgeflow import wsock  # noqa: E402
+
+RELAYED = {"OFFER", "ANSWER", "CANDIDATE", "LEAVE", "EXPIRE"}
+EXPIRE_AFTER = 5.0
+
+
+class MockPeerServer:
+    def __init__(self, port: int = 0, key: str = "peerjs") -> None:
+        self.key = key
+        self.clients: dict[str, tuple[str, wsock.WebSocket]] = {}
+        self.queue: list[tuple[float, dict]] = []
+        self.lock = threading.Lock()
+        self.log: list[dict] = []
+        self._srv = socket.socket()
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", port))
+        self._srv.listen(16)
+        self.port = self._srv.getsockname()[1]
+        self._stop = threading.Event()
+
+    def start(self) -> "MockPeerServer":
+        threading.Thread(target=self._accept, daemon=True).start()
+        threading.Thread(target=self._expire_loop, daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+        with self.lock:
+            for _tok, ws in self.clients.values():
+                ws.close()
+
+    def _accept(self) -> None:
+        while not self._stop.is_set():
+            try:
+                sock, _ = self._srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._client, args=(sock,), daemon=True).start()
+
+    def _client(self, sock) -> None:
+        try:
+            data = wsock.read_http_head(sock)
+            head, rest = data.split(b"\r\n\r\n", 1)
+            _m, target, headers = wsock.parse_head(head + b"\r\n\r\n")
+            url = urlparse(target)
+            if not url.path.endswith("/peerjs"):
+                sock.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                sock.close()
+                return
+            ws = wsock.server_handshake(sock, headers, rest)
+        except (OSError, wsock.Closed):
+            sock.close()
+            return
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        pid, token = q.get("id"), q.get("token")
+        if not pid or not token or "key" not in q:
+            ws.send(json.dumps({"type": "ERROR", "payload": {"msg": "INVALID_WS_PARAMETERS"}}))
+            ws.close()
+            return
+        if q["key"] != self.key:
+            ws.send(json.dumps({"type": "ERROR", "payload": {"msg": "Invalid key provided"}}))
+            ws.close()
+            return
+        with self.lock:
+            old = self.clients.get(pid)
+            if old and old[0] != token:
+                ws.send(json.dumps({"type": "ID-TAKEN", "payload": {"msg": "ID is taken"}}))
+                ws.close()
+                return
+            self.clients[pid] = (token, ws)
+            pending = [m for _t, m in self.queue if m.get("dst") == pid]
+            self.queue = [(t, m) for t, m in self.queue if m.get("dst") != pid]
+        ws.send(json.dumps({"type": "OPEN"}))
+        for m in pending:
+            ws.send(json.dumps(m))
+        try:
+            while True:
+                try:
+                    msg = json.loads(ws.recv())
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("type") == "HEARTBEAT":
+                    continue
+                if msg.get("type") not in RELAYED:
+                    continue
+                msg = {"type": msg["type"], "src": pid, "dst": msg.get("dst"),
+                       "payload": msg.get("payload")}
+                self.log.append(msg)
+                self._transmit(msg)
+        except (OSError, wsock.Closed):
+            pass
+        finally:
+            with self.lock:
+                if self.clients.get(pid, (None, None))[1] is ws:
+                    del self.clients[pid]
+
+    def _transmit(self, msg: dict) -> None:
+        with self.lock:
+            dst = self.clients.get(msg.get("dst") or "")
+        if dst is not None:
+            try:
+                dst[1].send(json.dumps(msg))
+                return
+            except (OSError, wsock.Closed):
+                pass
+        if msg["type"] not in ("LEAVE", "EXPIRE") and msg.get("dst"):
+            with self.lock:
+                self.queue.append((time.monotonic(), msg))
+
+    def _expire_loop(self) -> None:
+        while not self._stop.wait(0.5):
+            now = time.monotonic()
+            with self.lock:
+                old = [m for t, m in self.queue if now - t > EXPIRE_AFTER]
+                self.queue = [(t, m) for t, m in self.queue if now - t <= EXPIRE_AFTER]
+            for m in old:
+                self._transmit({"type": "EXPIRE", "src": m["dst"], "dst": m["src"]})
+
+
+if __name__ == "__main__":
+    srv = MockPeerServer(int(sys.argv[1]) if len(sys.argv) > 1 else 9000).start()
+    print(f"mock PeerJS server on ws://127.0.0.1:{srv.port}/peerjs", flush=True)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        srv.stop()

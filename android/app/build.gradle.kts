@@ -66,6 +66,13 @@ android {
         }
     }
 
+    // the web viewer for "from anywhere" (shared with the PC and GitHub Pages)
+    sourceSets {
+        getByName("main") {
+            assets.srcDir("../../edgeflow/web")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

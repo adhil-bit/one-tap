@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>edgeflow · internet access</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; --bg:#F4F6FB; --card:#fff; --text:#141822; --muted:#6B7385;
+          --accent:#2563EB; --good:#16A34A; --warn:#B45309; --line:#E4E7EF; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0F1115; --card:#1A1D24; --text:#F2F4F8; --muted:#9AA2B2; --accent:#4C82F7;
+            --good:#34C368; --warn:#F5B83D; --line:#2A2E38; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, "Segoe UI", Ubuntu, sans-serif; background:var(--bg);
+         color:var(--text); padding:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
+  h1 { font-size:15px; margin:0 0 2px; }
+  .muted { color:var(--muted); font-size:12.5px; }
+  .id { font-size:24px; font-weight:700; letter-spacing:.5px; margin:8px 0 2px; color:var(--accent); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px;
+         background:var(--muted); vertical-align:middle; }
+  .on .dot { background:var(--good); } .err .dot { background:var(--warn); }
+  ul { margin:8px 0 0; padding-left:18px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1 id="state"><span class="dot"></span><span id="stateText">Starting…</span></h1>
+  <div class="id" id="pcid">— — —</div>
+  <div class="muted" id="hint">Keep this window open. Closing it turns internet access off.</div>
+  <ul id="viewers"></ul>
+</div>
+<script src="common.js"></script>
+<script>
+"use strict";
+const Q = new URLSearchParams(location.search);
+const TOKEN = Q.get("t") || "";
+let cfg = null, key = null, stream = null, signal = null, capturing = null;
+const viewers = new Map();          // signaling id -> {pc, dc, name, authed}
+const fails = [];                   // times of wrong-code attempts
+const MAX_VIEWERS = 3;
+
+const bridge = new WebSocket(`ws://${location.host}/ws?t=${encodeURIComponent(TOKEN)}`);
+function tell(o) { if (bridge.readyState === 1) bridge.send(JSON.stringify(o)); }
+function log(msg) { tell({ t: "log", msg: String(msg) }); }
+
+function setState(kind, text) {
+  const el = document.getElementById("state");
+  el.className = kind === "online" ? "on" : kind === "error" ? "err" : "";
+  document.getElementById("stateText").textContent = text;
+}
+function renderViewers() {
+  const ul = document.getElementById("viewers");
+  ul.innerHTML = "";
+  for (const v of viewers.values()) {
+    if (!v.connected) continue;
+    const li = document.createElement("li");
+    li.textContent = `${v.name} is ${cfg && cfg.mode === "view" ? "viewing" : "controlling"} this screen` +
+      (v.route === "relay" ? " (via relay)" : "");
+    ul.appendChild(li);
+  }
+}
+
+bridge.onopen = () => tell({ t: "hello", ua: navigator.userAgent });
+bridge.onclose = () => { stopAll("edgeflow closed"); window.close(); };
+bridge.onmessage = async (e) => {
+  let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+  if (m.t === "config") {
+    cfg = m;
+    key = EF.pairingKey(m.code);
+    document.getElementById("pcid").textContent = EF.prettyId(m.id);
+    document.title = `edgeflow · ${EF.prettyId(m.id)}`;
+    if (m.probe) {
+      // check now that the screen can be captured without anyone clicking
+      try { await capture(); tell({ t: "captured", ok: true, w: cfg.w, h: cfg.h }); }
+      catch (err) { tell({ t: "captured", ok: false, msg: String(err && err.message || err) }); return; }
+      if (!viewers.size) release();
+    }
+    startSignal();
+  } else if (m.t === "cursor") {
+    broadcast({ t: "cursor", x: m.x, y: m.y });
+  } else if (m.t === "mode") {
+    if (cfg) cfg.mode = m.mode;
+    if (m.mode === "off") stopAll("Remote screen was turned off on the PC.");
+    else broadcast({ t: "mode", mode: m.mode });
+    renderViewers();
+  } else if (m.t === "kick") {
+    if (m.vid) drop(m.vid, m.why || "The PC ended the session.");
+    else stopAll(m.why || "The PC ended the session.");
+  } else if (m.t === "code") {
+    key = EF.pairingKey(m.code);
+  }
+};
+
+async function capture() {
+  if (stream) return stream;
+  if (capturing) return capturing;
+  capturing = navigator.mediaDevices.getDisplayMedia({
+    video: { displaySurface: "monitor", frameRate: { ideal: 30, max: 30 } },
+    audio: false, monitorTypeSurfaces: "include", selfBrowserSurface: "include",
+    surfaceSwitching: "exclude", systemAudio: "exclude",
+  }).then((s) => {
+    stream = s;
+    const t = s.getVideoTracks()[0];
+    try { t.contentHint = "detail"; } catch (_) {}
+    const st = t.getSettings();
+    if (cfg) { cfg.w = st.width; cfg.h = st.height; }
+    t.onended = () => {
+      stream = null;
+      log("screen capture stopped");
+      stopAll("The PC stopped sharing its screen.");
+    };
+    return s;
+  }).finally(() => { capturing = null; });
+  return capturing;
+}
+function release() {
+  if (stream) { stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); stream = null; }
+}
+
+let retry = 1000;
+function startSignal() {
+  if (signal) signal.close();
+  setState("", "Connecting to the internet…");
+  signal = new EF.Signal(cfg.signal, EF.peerId(cfg.id), {
+    onopen: () => {
+      retry = 1000;
+      setState("online", "Internet access on");
+      tell({ t: "status", state: "online" });
+    },
+    onmessage: (m) => {
+      if (m.type === "OFFER") onOffer(m.src, m.payload).catch((err) => log("offer failed: " + err));
+      else if (m.type === "LEAVE" || m.type === "EXPIRE") { if (viewers.has(m.src)) drop(m.src, ""); }
+    },
+    onerror: (msg, code) => {
+      setState("error", msg);
+      tell({ t: "status", state: "error", msg, code: code || "" });
+    },
+    onclose: () => {
+      if (signal && signal.closed) return;
+      setState("error", "Offline - reconnecting…");
+      tell({ t: "status", state: "offline" });
+      setTimeout(() => { if (cfg) startSignal(); }, retry);
+      retry = Math.min(retry * 2, 30000);
+    },
+  });
+}
+
+function reply(dst, payload) { if (signal) signal.send("ANSWER", dst, Object.assign({ ef: 1 }, payload)); }
+
+async function onOffer(src, p) {
+  if (!p || p.ef !== 1 || typeof p.sdp !== "string" || !src) return;
+  if (!cfg || cfg.mode === "off") return reply(src, { error: "Remote screen is turned off on this PC." });
+  const now = Date.now();
+  while (fails.length && now - fails[0] > 60000) fails.shift();
+  if (fails.length >= 5) return reply(src, { error: "Too many wrong codes. Wait a minute and try again." });
+  if (!EF.same(EF.proof(key, "edgeflow-web-offer:", p.sdp), p.proof)) {
+    fails.push(now);
+    log(`wrong pairing code from ${String(p.name || "a browser").slice(0, 40)}`);
+    return reply(src, { error: "Wrong pairing code." });
+  }
+  if (viewers.has(src)) drop(src, "");
+  if (viewers.size >= MAX_VIEWERS) return reply(src, { error: "Too many devices are viewing this PC." });
+  let s;
+  try { s = await capture(); }
+  catch (err) {
+    tell({ t: "status", state: "error", msg: "capture failed: " + err });
+    return reply(src, { error: "The PC couldn't capture its screen." });
+  }
+  const pc = new RTCPeerConnection({ iceServers: cfg.ice || EF.DEFAULT_ICE });
+  const v = { pc, dc: null, name: String(p.name || "Browser").slice(0, 60), connected: false, route: "" };
+  viewers.set(src, v);
+  pc.ondatachannel = (e) => {
+    v.dc = e.channel;
+    v.dc.onopen = () => {
+      v.dc.send(JSON.stringify({ t: "mode", mode: cfg.mode }));
+    };
+    v.dc.onmessage = (ev) => onInput(src, ev.data);
+    v.dc.onclose = () => drop(src, "");
+  };
+  pc.onconnectionstatechange = async () => {
+    const st = pc.connectionState;
+    if (st === "connected" && !v.connected) {
+      v.connected = true;
+      v.route = await EF.route(pc);
+      tell({ t: "viewer", vid: src, name: v.name, state: "connected", route: v.route });
+      renderViewers();
+    } else if (st === "failed" || st === "closed") {
+      drop(src, "");
+    } else if (st === "disconnected") {
+      setTimeout(() => { if (pc.connectionState === "disconnected") drop(src, ""); }, 8000);
+    }
+  };
+  await pc.setRemoteDescription({ type: "offer", sdp: p.sdp });
+  for (const t of s.getVideoTracks()) pc.addTrack(t, s);
+  await pc.setLocalDescription(await pc.createAnswer());
+  for (const sender of pc.getSenders()) {
+    try {
+      const prm = sender.getParameters();
+      if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}];
+      prm.encodings[0].maxBitrate = cfg.bitrate || 3000000;
+      prm.encodings[0].maxFramerate = 30;
+      prm.degradationPreference = "maintain-resolution";
+      await sender.setParameters(prm);
+    } catch (_) {}
+  }
+  await EF.gathered(pc, 4000);
+  const sdp = pc.localDescription.sdp;
+  reply(src, { sdp, proof: EF.proof(key, "edgeflow-web-answer:", sdp + ":" + p.proof),
+               name: cfg.name, mode: cfg.mode, w: cfg.w || 0, h: cfg.h || 0 });
+  // a viewer that never connects is dropped
+  setTimeout(() => { if (viewers.get(src) === v && !v.connected) drop(src, ""); }, 30000);
+}
+
+function onInput(src, data) {
+  const v = viewers.get(src);
+  if (!v || !cfg || cfg.mode !== "control") return;
+  let m; try { m = JSON.parse(data); } catch (_) { return; }
+  if (m && typeof m.text === "string") tell({ t: "text", vid: src, text: m.text.slice(0, 2000) });
+  else if (m && m.ev && typeof m.ev === "object") tell({ t: "in", vid: src, ev: m.ev });
+}
+
+function broadcast(obj) {
+  const s = JSON.stringify(obj);
+  for (const v of viewers.values()) {
+    if (v.dc && v.dc.readyState === "open") { try { v.dc.send(s); } catch (_) {} }
+  }
+}
+
+function drop(src, why) {
+  const v = viewers.get(src);
+  if (!v) return;
+  viewers.delete(src);
+  if (why && v.dc && v.dc.readyState === "open") { try { v.dc.send(JSON.stringify({ t: "bye", why })); } catch (_) {} }
+  setTimeout(() => { try { v.pc.close(); } catch (_) {} }, why ? 300 : 0);
+  if (v.connected) tell({ t: "viewer", vid: src, name: v.name, state: "gone" });
+  renderViewers();
+  if (!viewers.size) setTimeout(() => { if (!viewers.size) release(); }, 2000);
+}
+function stopAll(why) { for (const id of Array.from(viewers.keys())) drop(id, why); }
+</script>
+</body>
+</html>

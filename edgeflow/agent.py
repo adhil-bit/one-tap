@@ -116,6 +116,7 @@ class Agent:
         self.screens: dict[int, S.ScreenSession] = {}
         self.on_screen = None            # window app: fn() when viewers change
         self.screen_grabber = None       # tests: a fake screen grabber
+        self.internet = None             # internet.InternetHost while it's on
 
     # ---------------------------------------------------------------- host
     def start_host(self, layout: Layout) -> int:
@@ -491,6 +492,20 @@ class Agent:
                 sess.mode = mode
                 sess.conn.send(CTRL, {"action": "screen", "mode": mode})
 
+    def start_internet(self, cfg: dict, signal: dict | None = None):
+        """Internet access (see internet.py). Raises InternetUnavailable."""
+        from .internet import InternetHost
+        self.stop_internet()
+        host = InternetHost(self, cfg, signal=signal)
+        host.start()
+        self.internet = host
+        return host
+
+    def stop_internet(self) -> None:
+        host, self.internet = self.internet, None
+        if host is not None:
+            host.stop()
+
     def stop_screens(self) -> None:
         """'Stop' in the window: end every remote-screen session now."""
         for sess in list(self.screens.values()):
@@ -765,6 +780,7 @@ class Agent:
             "audio": self.audio_stats(),
             "layout": self.layout.to_dict() if self.layout else None,
             "screens": self.screen_viewers(),
+            "internet": self.internet.info() if self.internet else None,
         }
 
     def peer_by_name(self, name: str) -> Connection | None:
@@ -782,6 +798,7 @@ class Agent:
             self.audio_tx.stop()
         if self.audio_rx is not None:
             self.audio_rx.stop()
+        self.stop_internet()
         for sess in list(self.screens.values()):
             sess.stop()
             sess.conn.close("host stopped")

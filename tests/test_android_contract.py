@@ -70,6 +70,28 @@ class TestAndroidContract(unittest.TestCase):
         self.assertIn('android:name=".RemoteScreenActivity"', manifest)
         self.assertIn("RemoteScreenActivity.open(this)", kotlin("MainActivity.kt"))
 
+    def test_internet_viewer_is_bundled(self):
+        with open(os.path.join(ROOT, "android", "app", "build.gradle.kts"), encoding="utf-8") as fh:
+            gradle = fh.read()
+        self.assertIn('assets.srcDir("../../edgeflow/web")', gradle)
+        self.assertTrue(os.path.exists(os.path.join(ROOT, "edgeflow", "web", "index.html")))
+        ia = kotlin("InternetActivity.kt")
+        self.assertIn("file:///android_asset/index.html", ia)
+        self.assertIn("InternetActivity.open(this)", kotlin("MainActivity.kt"))
+        with open(os.path.join(ROOT, "android", "app", "src", "main",
+                               "AndroidManifest.xml"), encoding="utf-8") as fh:
+            self.assertIn('android:name=".InternetActivity"', fh.read())
+
+    def test_web_viewer_keys_are_known_to_the_pc(self):
+        with open(os.path.join(ROOT, "edgeflow", "web", "common.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        with open(os.path.join(ROOT, "edgeflow", "web", "index.html"), encoding="utf-8") as fh:
+            js += fh.read()
+        names = set(re.findall(r'"(KEY_[A-Z0-9]+)"', js))
+        names |= {f"KEY_{c}" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
+        names |= {f"KEY_F{i}" for i in range(1, 13)}
+        self.assertEqual(sorted(n for n in names if n not in E.KNOWN_KEYS), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

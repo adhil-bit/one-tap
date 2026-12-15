@@ -53,6 +53,15 @@
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
+        <!-- the PC from anywhere: the edgeflow web viewer (WebRTC) in a WebView -->
+        <activity
+            android:name=".InternetActivity"
+            android:exported="false"
+            android:label="PC from anywhere"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
         <activity
             android:name=".ScanActivity"
             android:exported="false"

@@ -235,6 +235,58 @@ def type_text(backend, text: str) -> None:
     flush_paste()
 
 
+# ------------------------------------------------------------------- input
+class InputSink:
+    """Applies a viewer's touches and keys to this PC, and lets go of any
+    button or key still held when the viewer goes away."""
+
+    def __init__(self, backend) -> None:
+        self.backend = backend
+        self.last_input = 0.0
+        self._buttons: set[int] = set()
+        self._keys: set[str] = set()
+        self._lock = threading.Lock()
+
+    def apply(self, header: dict) -> None:
+        """header: {"ev": InputEvent dict} or {"text": "..."}."""
+        self.last_input = time.monotonic()
+        text = header.get("text")
+        if isinstance(text, str) and text:
+            with self._lock:
+                type_text(self.backend, text[:2000])
+            return
+        ev_d = header.get("ev")
+        if not isinstance(ev_d, dict):
+            return
+        try:
+            ev = E.InputEvent.from_dict(ev_d)
+        except (KeyError, TypeError, ValueError):
+            return
+        if ev.kind == E.KEY and ev.key not in E.KNOWN_KEYS:
+            return
+        if ev.kind == E.BUTTON and ev.btn not in (1, 2, 3):
+            return
+        with self._lock:
+            if ev.kind == E.BUTTON:
+                (self._buttons.add if ev.down else self._buttons.discard)(ev.btn)
+            elif ev.kind == E.KEY:
+                (self._keys.add if ev.down else self._keys.discard)(ev.key)
+            self.backend.inject(ev)
+
+    def release_all(self) -> None:
+        """A viewer that vanishes mid-drag must not leave a button held."""
+        with self._lock:
+            held = [E.button(b, False) for b in self._buttons] + \
+                   [E.key(k, False) for k in self._keys]
+            self._buttons.clear()
+            self._keys.clear()
+        for ev in held:
+            try:
+                self.backend.inject(ev)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # ----------------------------------------------------------------- session
 class ScreenSession:
     """Streams this screen to one viewer and applies its touches."""
@@ -251,13 +303,11 @@ class ScreenSession:
         self.acked = 0
         self.sent = 0
         self.skipped = 0
-        self.last_input = 0.0
+        self.input = InputSink(backend)
         self.error = ""
         self._cv = threading.Condition()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._buttons: set[int] = set()
-        self._keys: set[str] = set()
 
     # -- lifecycle
     def start(self) -> "ScreenSession":
@@ -270,6 +320,10 @@ class ScreenSession:
         with self._cv:
             self._cv.notify_all()
         self._release_all()
+
+    @property
+    def last_input(self) -> float:
+        return self.input.last_input
 
     @property
     def controlling(self) -> bool:
@@ -371,40 +425,10 @@ class ScreenSession:
             return
         if msg.type != SIN or not self.controlling:
             return
-        self.last_input = time.monotonic()
-        text = msg.get("text")
-        if isinstance(text, str) and text:
-            type_text(self.backend, text[:2000])
-            return
-        ev_d = msg.get("ev")
-        if not isinstance(ev_d, dict):
-            return
-        try:
-            ev = E.InputEvent.from_dict(ev_d)
-        except (KeyError, TypeError, ValueError):
-            return
-        if ev.kind == E.KEY and ev.key not in E.KNOWN_KEYS:
-            return
-        if ev.kind == E.BUTTON:
-            (self._buttons.add if ev.down else self._buttons.discard)(ev.btn)
-        elif ev.kind == E.KEY:
-            (self._keys.add if ev.down else self._keys.discard)(ev.key)
-        self.backend.inject(ev)
+        self.input.apply(msg.header)
 
     def _release_all(self) -> None:
-        """A viewer that vanishes mid-drag must not leave a button held."""
-        for b in list(self._buttons):
-            try:
-                self.backend.inject(E.button(b, False))
-            except Exception:  # noqa: BLE001
-                pass
-        for k in list(self._keys):
-            try:
-                self.backend.inject(E.key(k, False))
-            except Exception:  # noqa: BLE001
-                pass
-        self._buttons.clear()
-        self._keys.clear()
+        self.input.release_all()
 
     def stats(self) -> dict:
         return {"viewer": self.conn.peer.name, "mode": self.mode, "sent": self.sent,

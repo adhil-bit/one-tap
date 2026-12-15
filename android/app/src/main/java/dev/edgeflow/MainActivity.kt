@@ -212,8 +212,16 @@ class MainActivity : Activity() {
         val rs = ui.card()
         rs.addView(ui.title("Your PC's screen"))
         rs.addView(ui.caption("See your PC's screen here and control it with touch, " +
-            "like AnyDesk. Works on the same Wi-Fi."), ui.lp(top = 2))
-        rs.addView(ui.button("Open PC screen") { openScreen() }, ui.lp(top = 12))
+            "like AnyDesk."), ui.lp(top = 2))
+        val rsRow = ui.hbox()
+        rsRow.addView(ui.button("On this Wi-Fi") { openScreen() },
+            ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight = 1f))
+        rsRow.addView(ui.space(1), LinearLayout.LayoutParams(ui.dp(10), 1))
+        rsRow.addView(ui.button("From anywhere", "soft") { InternetActivity.open(this) },
+            ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight = 1f))
+        rs.addView(rsRow, ui.lp(top = 12))
+        rs.addView(ui.caption("From anywhere: turn on Internet access in edgeflow on the PC " +
+            "and type its ID. Also works in any browser."), ui.lp(top = 8))
         page.addView(rs, ui.lp(top = 14))
 
         // ---- shortcuts help

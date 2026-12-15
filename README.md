@@ -138,6 +138,39 @@ screen* chooses **Allow control**, **View only** or **Off**
 port and pairing code as everything else, and needs the Xorg desktop on Ubuntu
 and Screen Recording permission on macOS (asked the first time).
 
+### From anywhere (over the internet, free)
+
+Turn on **Access this PC from anywhere** on the *Share this PC* tab
+(`edgeflow host --internet` on the command line). The PC gets an ID like
+**482 913 117**. Then on any phone, tablet or laptop:
+
+* open **https://adhil-bit.github.io/one-tap/** in the browser, or tap
+  **From anywhere** in the Android app,
+* type the ID and the pairing code.
+
+The same touch / touchpad / keyboard controls work; on a laptop the mouse and
+keyboard simply control the PC. The PC shows the red "is controlling this
+screen" bar with **Stop**, and Settings → Remote screen (control / view / off)
+applies too.
+
+How, without paying for a server:
+
+| Part | What | Cost |
+|------|------|------|
+| Introduction | the free public PeerJS server swaps a few kB of connection details | free |
+| Screen and input | WebRTC directly between the two devices, always encrypted | free |
+| Finding the way | public STUN (Google, Cloudflare) | free |
+| Relay, only when both networks block direct links (often mobile data) | *Relay (mobile data)* link on the card: paste free TURN details from metered.ca (Open Relay, 20 GB/month) | free |
+| Viewer page | GitHub Pages (one-time: repo Settings → Pages → Source: GitHub Actions) | free |
+
+On the PC this needs **Google Chrome, Microsoft Edge or Chromium**: a small
+edgeflow window of that browser captures the screen (Windows always has
+Edge). Keep it open; closing it turns internet access off, and the browser's
+own "sharing your screen" bar shows it's on. The pairing code never travels:
+both sides prove they know it (HMAC), so a wrong code or a fake PC is refused,
+and five wrong codes lock the PC for a minute. *New ID* makes a fresh one.
+On macOS allow Screen Recording for the browser the first time.
+
 Discovery uses UDP port 47820, the link TCP 47821 (audio UDP 47822). The
 Windows installer opens the firewall; on Ubuntu with ufw active:
 `sudo ufw allow 47820:47822/udp && sudo ufw allow 47821/tcp`.
@@ -306,10 +339,12 @@ The two rules that make it feel native:
   falls back to pointer polling (sharing works, keys do not).
 - **Android typing:** gestures cannot type into most apps; text arrives through
   the clipboard channel until an IME bridge is added.
-- **Same network only by default** — no relay server, on purpose.
+- **Internet access** relies on free public services (PeerJS, STUN, optional
+  Open Relay TURN); if one changes its free plan, set `signal_url` / the relay
+  in `~/.config/edgeflow/config.json` to your own.
 - **Remote screen** streams JPEG frames (about 15 per second, fewer on a busy
   Wi-Fi), the main monitor only, and like the phone link it is not encrypted on
-  the Wi-Fi. Typing uses a US key layout; other characters are pasted.
+  the Wi-Fi (the internet route is always encrypted). Typing uses a US key layout; other characters are pasted.
 
 ## Security notes
 
