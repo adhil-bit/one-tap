@@ -28,19 +28,22 @@ UninstallDisplayName=edgeflow
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [Files]
-Source: "..\dist\edgeflow-windows-x86_64.exe"; DestDir: "{app}"; DestName: "edgeflow.exe"; Flags: ignoreversion
+; edgeflow.exe is the window app; edgeflow-cli.exe is the command line
+Source: "..\dist\edgeflow-app-windows-x86_64.exe"; DestDir: "{app}"; DestName: "edgeflow.exe"; Flags: ignoreversion
+Source: "..\dist\edgeflow-windows-x86_64.exe"; DestDir: "{app}"; DestName: "edgeflow-cli.exe"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\edgeflow"; Filename: "{app}\edgeflow.exe"; Parameters: "host"
+Name: "{group}\edgeflow"; Filename: "{app}\edgeflow.exe"
 Name: "{group}\Uninstall edgeflow"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\edgeflow"; Filename: "{app}\edgeflow.exe"; Parameters: "host"; Tasks: desktopicon
+Name: "{autodesktop}\edgeflow"; Filename: "{app}\edgeflow.exe"; Tasks: desktopicon
 
 [Run]
 ; Without an inbound rule Windows Firewall silently drops the phone's connection.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""edgeflow"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""edgeflow"" dir=in action=allow program=""{app}\edgeflow.exe"" enable=yes profile=any"; Flags: runhidden
-Filename: "{app}\edgeflow.exe"; Parameters: "host"; Description: "Start edgeflow now"; Flags: postinstall nowait skipifsilent
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""edgeflow"" dir=in action=allow program=""{app}\edgeflow-cli.exe"" enable=yes profile=any"; Flags: runhidden
+Filename: "{app}\edgeflow.exe"; Description: "Start edgeflow now"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""edgeflow"""; Flags: runhidden; RunOnceId: "edgeflowFirewall"

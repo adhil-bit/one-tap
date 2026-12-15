@@ -1,5 +1,6 @@
 """edgeflow command line.
 
+    edgeflow gui                      # desktop window (default when started with no command)
     edgeflow host                     # this machine shares its mouse with peers
     edgeflow join 192.168.1.20        # this device is driven by that host
     edgeflow code                     # show/rotate the pairing code
@@ -44,7 +45,16 @@ def cmd_host(args, cfg) -> int:
     code = args.code or cfg["code"]
     agent = Agent(me, backend, code, port=args.port, use_tls=not args.no_tls,
                   preferred_edges=cfg.get("edges", {}))
-    agent.start_host(layout)
+    try:
+        agent.start_host(layout)
+    except OSError as exc:
+        if exc.errno in (98, 48, 10048):      # address in use: Linux, macOS, Windows
+            agent.stop()
+            print("edgeflow: already running on this PC (port "
+                  f"{args.port} is in use). Close the other edgeflow window or "
+                  "terminal first, or run: pkill -f edgeflow", file=sys.stderr)
+            return 4
+        raise
     log(f"screen {layout.host_w}x{layout.host_h}, backend {backend.name}")
     if args.audio:
         agent.enable_audio(device=args.audio_device, target_ms=args.audio_buffer)
@@ -158,11 +168,30 @@ def cmd_audio_test(args, cfg) -> int:
     return 0
 
 
+def cmd_gui(args, cfg) -> int:
+    try:
+        from . import gui
+        import tkinter  # noqa: F401
+    except ImportError as exc:
+        print(f"edgeflow: the window needs tkinter ({exc}); use `edgeflow host`",
+              file=sys.stderr)
+        return 5
+    if getattr(args, "check", False):
+        print("gui ok: tkinter", tkinter.TkVersion)
+        return 0
+    return gui.run()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="edgeflow",
                                 description="One mouse and keyboard across your devices.")
     p.add_argument("--config", default=None, help="alternative config file")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    g = sub.add_parser("gui", help="open the edgeflow window")
+    g.add_argument("--check", action="store_true",
+                   help="only check that the window can be built (used by CI)")
+    g.set_defaults(func=cmd_gui)
 
     h = sub.add_parser("host", help="share this screen's mouse/keyboard")
     h.add_argument("--code", default=None)

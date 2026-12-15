@@ -36,9 +36,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Tk for the desktop window (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libtk8.6 libtcl8.6
+
       - name: Install build dependencies
         shell: bash
         run: |
+          python -c "import tkinter; print('tkinter', tkinter.TkVersion)"
           python -m pip install --quiet --upgrade pip
           python -m pip install --quiet pyinstaller cryptography
           python -c "import PyInstaller, cryptography; print('PyInstaller', PyInstaller.__version__)"
@@ -46,7 +51,7 @@ jobs:
       - name: Tests that run on every OS
         shell: bash
         run: |
-          for m in test_core test_transport test_agent test_audio test_shutdown; do
+          for m in test_core test_transport test_agent test_audio test_shutdown test_gui; do
             echo "::group::$m"
             python -m unittest discover -s tests -p "$m.py" -v
             echo "::endgroup::"
@@ -56,7 +61,17 @@ jobs:
         shell: bash
         run: |
           python -m PyInstaller --onefile --noconfirm --clean \
+            --hidden-import tkinter --hidden-import edgeflow.gui \
             --name "edgeflow-${{ matrix.name }}" packaging/entry.py
+          ls -l dist
+
+      - name: Build Windows window app (no console)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          python -m PyInstaller --onefile --windowed --noconfirm \
+            --hidden-import tkinter --hidden-import edgeflow.gui \
+            --name "edgeflow-app-${{ matrix.name }}" packaging/gui_entry.py
           ls -l dist
 
       - name: Smoke test the binary
@@ -66,6 +81,7 @@ jobs:
           "$BIN" info
           "$BIN" code --new
           "$BIN" --help > /dev/null
+          "$BIN" gui --check
           echo "binary works: $BIN"
 
       - name: Build Windows installer
@@ -116,9 +132,9 @@ jobs:
           Type=Application
           Name=edgeflow
           Comment=Share this PC's mouse and keyboard with your other devices
-          Exec=edgeflow host
+          Exec=edgeflow gui
           Icon=input-mouse
-          Terminal=true
+          Terminal=false
           Categories=Utility;
           EOF
           sed -i 's/^          //' "$PKG/usr/share/applications/edgeflow.desktop"
@@ -136,7 +152,7 @@ jobs:
           gh release create latest --prerelease --title "Latest edgeflow builds" \
             --notes "Rolling build from $GITHUB_SHA. Direct downloads, no zip." || true
           files=()
-          for f in "dist/edgeflow-${{ matrix.name }}" "dist/edgeflow-${{ matrix.name }}.exe" dist/edgeflow-setup.exe dist/*.deb; do
+          for f in "dist/edgeflow-${{ matrix.name }}" "dist/edgeflow-${{ matrix.name }}.exe" dist/edgeflow-setup.exe "dist/edgeflow-app-${{ matrix.name }}.exe" dist/*.deb; do
             if [ -f "$f" ]; then files+=("$f"); fi
           done
           if [ ${#files[@]} -gt 0 ]; then
