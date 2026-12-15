@@ -130,6 +130,7 @@ function startSignal() {
       tell({ t: "status", state: "online" });
     },
     onmessage: (m) => {
+      if (m.type !== "HEARTBEAT") log(`signal: ${m.type} from ${String(m.src || "?").slice(0, 24)}`);
       if (m.type === "OFFER") onOffer(m.src, m.payload).catch((err) => log("offer failed: " + err));
       else if (m.type === "LEAVE" || m.type === "EXPIRE") { if (viewers.has(m.src)) drop(m.src, ""); }
     },

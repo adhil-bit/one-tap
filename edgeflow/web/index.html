@@ -187,11 +187,13 @@ async function start() {
 
   sig = new EF.Signal(SIGNAL, me, {
     onopen: () => {
+      sigLog.push("open as " + me);
       sig.send("OFFER", EF.peerId(id), { ef: 1, sdp: offer, proof, name: deviceName(),
                                         w: screen.width, h: screen.height });
       say("Asking the PC…", "busy");
     },
     onmessage: async (m) => {
+      sigLog.push(`${m.type} from ${m.src || "?"}`);
       if (m.type === "EXPIRE") return fail("PC not found", "No PC with that ID is online. Is edgeflow running " +
                                         "with Internet access on?");
       if (m.type !== "ANSWER" || !m.payload || m.payload.ef !== 1) return;
@@ -217,6 +219,7 @@ async function start() {
 }
 
 let route = "";
+const sigLog = [];
 function goLive() {
   live = true;
   clearTimeout(timer);
@@ -570,7 +573,7 @@ if (!document.documentElement.requestFullscreen) $("bFull").style.display = "non
 
 // tests and app links can connect straight away
 if (P.get("auto") === "1" && EF.cleanId($("pcid").value) && $("code").value) start();
-window.__ef = { get live() { return live; }, get route() { return route; }, get viewOnly() { return viewOnly; },
+window.__ef = { sigLog, get live() { return live; }, get route() { return route; }, get viewOnly() { return viewOnly; },
                 move, btn, key, scroll, sendText, tapKey };
 </script>
 </body>

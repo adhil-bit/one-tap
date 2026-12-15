@@ -317,6 +317,10 @@ class TestPublicSignaling(unittest.TestCase):
         agent._start_clip_watch = lambda broadcast: None
         agent.start_host(Layout(1920, 1080))
         pc_id = I.new_id()
+        from edgeflow import util
+        lines = []
+        util.add_listener(lines.append)
+        self.addCleanup(util.remove_listener, lines.append)
         host = agent.start_internet({"internet_id": pc_id})
         try:
             self.assertTrue(wait_for(lambda: host.state == "online", 40),
@@ -329,7 +333,9 @@ class TestPublicSignaling(unittest.TestCase):
                 try:
                     pg.wait_for_function("window.__ef && window.__ef.live", timeout=45000)
                 except Exception:
-                    self.fail("not connected: " + pg.inner_text("#msg"))
+                    self.fail("not connected: " + pg.inner_text("#msg") + " | viewer signal: "
+                              + repr(pg.evaluate("window.__ef.sigLog")) + " | PC: "
+                              + " / ".join(l for l in lines if "internet" in l)[-1500:])
                 pg.wait_for_function("video.videoWidth > 0", timeout=20000)
                 pg.mouse.click(640, 360)
                 self.assertTrue(wait_for(lambda: any(e.kind == "b" for e in be.injected), 8))
