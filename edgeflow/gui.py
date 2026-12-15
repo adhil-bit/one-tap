@@ -90,7 +90,8 @@ def open_folder(path: str) -> None:
     elif sys.platform == "darwin":
         subprocess.Popen(["open", path])
     else:
-        subprocess.Popen(["xdg-open", path])
+        from .util import system_env
+        subprocess.Popen(["xdg-open", path], env=system_env())
 
 
 class Session:

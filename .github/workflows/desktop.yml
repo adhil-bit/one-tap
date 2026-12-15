@@ -69,6 +69,13 @@ jobs:
             --name "edgeflow-${{ matrix.name }}" packaging/entry.py
           ls -l dist
 
+      - name: Speaker sync smoke test (packaged binary)
+        if: matrix.name == 'linux-x86_64'
+        run: |
+          sudo apt-get install -y -qq xvfb > /dev/null
+          xvfb-run -a --server-args="-screen 0 1280x800x24" \
+            python3 tools/ci_audio_smoke.py "dist/edgeflow-${{ matrix.name }}"
+
       - name: Build Windows window app (no console)
         if: matrix.os == 'windows-latest'
         shell: bash

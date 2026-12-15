@@ -332,6 +332,22 @@ class TestSpeakerSync(unittest.TestCase):
                 self.assertIn("stream.capture.sink", cmd)
             with mock.patch.object(A.shutil, "which", lambda n: n == "parec"):
                 self.assertIn("--device=@DEFAULT_MONITOR@", A.capture_command())
+            # Ubuntu 24.04: no parec, pw-record 1.0 can't stream raw -> ffmpeg first
+            with mock.patch.object(A.shutil, "which", lambda n: n in ("ffmpeg", "pw-record")):
+                cmd = A.capture_command()
+                self.assertEqual(cmd[0], "ffmpeg")
+                self.assertIn("@DEFAULT_MONITOR@", cmd)
+
+    def test_system_programs_get_the_original_library_path(self):
+        from unittest import mock
+        from edgeflow import util
+        with mock.patch.object(util.sys, "frozen", True, create=True), \
+                mock.patch.dict(util.os.environ if hasattr(util, "os") else __import__("os").environ,
+                                {"LD_LIBRARY_PATH": "/tmp/_MEI123",
+                                 "LD_LIBRARY_PATH_ORIG": "/usr/lib/custom"}):
+            env = util.system_env()
+            self.assertEqual(env["LD_LIBRARY_PATH"], "/usr/lib/custom")
+            self.assertNotIn("LD_LIBRARY_PATH_ORIG", env)
 
 
 if __name__ == "__main__":
