@@ -82,5 +82,9 @@ android {
     }
 }
 
-// No dependencies on purpose: no Play services, no sign-in, no analytics.
-dependencies {}
+// Deliberately tiny: no Play services, no sign-in, no analytics, no AndroidX.
+// ZXing core is a pure-Java QR decoder (offline, Apache-2.0) for the in-app
+// scanner.
+dependencies {
+    implementation("com.google.zxing:core:3.5.3")
+}

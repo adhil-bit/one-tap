@@ -3,22 +3,46 @@ package dev.edgeflow
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
-import android.graphics.Path
-import android.os.Build
-import android.view.WindowManager
-import android.widget.TextView
-import android.graphics.PixelFormat
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.Display
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import org.json.JSONObject
 
 /**
- * Turns edgeflow INPUT frames into real Android input.
+ * Turns the PC's mouse and keyboard into Android actions.
  *
- * The service shows a virtual cursor as an accessibility overlay and dispatches
- * gestures at that point, which is how a phone without a mouse pointer accepts
- * "move / click / drag / scroll" from a PC.
+ *  - a cursor overlay that follows the PC mouse
+ *  - left click: tap, hold = long-press, drag = swipe along the drawn path
+ *  - right click: Back; hold right + draw = mouse gestures (OneMouse-style)
+ *  - middle click: Home; wheel: scroll at the cursor
+ *  - typing into the focused text field, plus the direct keys:
+ *      Esc back, Win home, Alt+Tab recents, Alt+Up/Down volume,
+ *      Alt+Shift+Up/Down brightness, PrintScreen screenshot to the PC,
+ *      Ctrl+A/C/X/V, Ctrl/Shift+Insert, Shift+Delete
  */
 class EdgeAccessibilityService : AccessibilityService() {
 
@@ -27,127 +51,456 @@ class EdgeAccessibilityService : AccessibilityService() {
         val isRunning: Boolean get() = instance != null
     }
 
-    private var cursor: TextView? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var wm: WindowManager? = null
+    private var cursor: View? = null
     private var cursorX = 0f
     private var cursorY = 0f
-    private var pressing = false
-    private var wm: WindowManager? = null
+
+    // left button
+    private var leftDown = false
+    private var downAt = 0L
+    private val path = ArrayList<FloatArray>()
+    // right button (gestures)
+    private var rightDown = false
+    private val gesture = ArrayList<FloatArray>()
+    // wheel
+    private var pendingScrollY = 0f
+    private var pendingScrollX = 0f
+    private var scrollQueued = false
+    // keyboard
+    private val held = HashSet<String>()
+    private var capsLock = false
+    private val shadow = HashMap<String, StringBuilder>()   // password fields
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        showCursor()
+        cursorX = screenWidth() / 2f
+        cursorY = screenHeight() / 2f
+        LinkService.instance?.onAccessibilityChanged()
     }
 
-    override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
     override fun onDestroy() {
         instance = null
         hideCursor()
+        LinkService.instance?.onAccessibilityChanged()
         super.onDestroy()
-    }
-
-    private fun showCursor() {
-        if (cursor != null) return
-        val dot = TextView(this).apply {
-            text = ""
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(200, 30, 144, 255))
-                setStroke(3, Color.WHITE)
-            }
-        }
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP)
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-        else WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
-        val lp = WindowManager.LayoutParams(
-            28, 28, type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        )
-        lp.x = max(0, screenWidth() / 2)
-        lp.y = max(0, screenHeight() / 2)
-        cursorX = lp.x.toFloat()
-        cursorY = lp.y.toFloat()
-        try {
-            wm?.addView(dot, lp)
-            cursor = dot
-        } catch (e: Exception) {
-            cursor = null
-        }
-    }
-
-    private fun hideCursor() {
-        cursor?.let { runCatching { wm?.removeView(it) } }
-        cursor = null
     }
 
     fun screenWidth(): Int = resources.displayMetrics.widthPixels
     fun screenHeight(): Int = resources.displayMetrics.heightPixels
+    private fun dp(v: Float) = v * resources.displayMetrics.density
 
-    /** Normalised 0..1 pointer position from the host. */
-    fun moveTo(nx: Float, ny: Float) {
-        val w = screenWidth().toFloat()
+    // ------------------------------------------------------------------ cursor
+    private class Arrow(ctx: Context) : View(ctx) {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF141822.toInt(); style = Paint.Style.STROKE
+            strokeWidth = ctx.resources.displayMetrics.density * 1.6f
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val shape = Path()
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            shape.reset()
+            shape.moveTo(w * 0.08f, h * 0.05f)
+            shape.lineTo(w * 0.08f, h * 0.80f)
+            shape.lineTo(w * 0.30f, h * 0.62f)
+            shape.lineTo(w * 0.46f, h * 0.95f)
+            shape.lineTo(w * 0.60f, h * 0.88f)
+            shape.lineTo(w * 0.45f, h * 0.57f)
+            shape.lineTo(w * 0.75f, h * 0.57f)
+            shape.close()
+            c.drawPath(shape, fill)
+            c.drawPath(shape, edge)
+        }
+    }
+
+    fun showCursor() = main.post {
+        if (cursor != null) return@post
+        val v = Arrow(this)
+        val size = dp(26f).toInt()
+        val lp = WindowManager.LayoutParams(
+            size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT)
+        lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+        lp.x = cursorX.toInt(); lp.y = cursorY.toInt()
+        try { wm?.addView(v, lp); cursor = v } catch (e: Exception) { cursor = null }
+    }
+
+    fun hideCursor() = main.post {
+        cursor?.let { runCatching { wm?.removeView(it) } }
+        cursor = null
+        leftDown = false; rightDown = false
+        held.clear()
+    }
+
+    private fun placeCursor() {
+        val v = cursor ?: return
+        val lp = v.layoutParams as WindowManager.LayoutParams
+        lp.x = cursorX.toInt(); lp.y = cursorY.toInt()
+        runCatching { wm?.updateViewLayout(v, lp) }
+    }
+
+    // ------------------------------------------------------------------ input entry
+    /** One INPUT frame from the PC (called on the network thread). */
+    fun handle(h: JSONObject) = main.post {
+        when (h.optString("e")) {
+            "m" -> moveTo(h.optDouble("x", 0.5).toFloat(), h.optDouble("y", 0.5).toFloat())
+            "b" -> button(h.optInt("b", 1), h.optInt("d", 0) == 1)
+            "s" -> scroll(h.optDouble("x", 0.0).toFloat(), h.optDouble("y", 0.0).toFloat())
+            "k" -> key(h.optString("k"), h.optInt("d", 0) == 1)
+        }
+    }
+
+    private fun moveTo(nx: Float, ny: Float) {
+        if (cursor == null) showCursor()
+        val w = screenWidth().toFloat(); val h = screenHeight().toFloat()
+        cursorX = min(max(nx * (w - 1), 0f), w - 1)
+        cursorY = min(max(ny * (h - 1), 0f), h - 1)
+        if (leftDown && path.size < 400) path.add(floatArrayOf(cursorX, cursorY))
+        if (rightDown && gesture.size < 400) gesture.add(floatArrayOf(cursorX, cursorY))
+        placeCursor()
+    }
+
+    private fun button(btn: Int, down: Boolean) {
+        when (btn) {
+            1 -> if (down) {
+                leftDown = true; downAt = SystemClock.uptimeMillis()
+                path.clear(); path.add(floatArrayOf(cursorX, cursorY))
+            } else if (leftDown) {
+                leftDown = false
+                val held = SystemClock.uptimeMillis() - downAt
+                if (travel(path) < dp(12f)) {
+                    // tap; held >= ~0.5 s becomes a long-press naturally
+                    stroke(listOf(floatArrayOf(cursorX, cursorY)),
+                        min(max(held, 1L), 1500L))
+                } else {
+                    stroke(downsample(path), min(max(held, 60L), 3000L))
+                }
+            }
+            3 -> if (down) {
+                rightDown = true
+                gesture.clear(); gesture.add(floatArrayOf(cursorX, cursorY))
+            } else if (rightDown) {
+                rightDown = false
+                mouseGesture()
+            }
+            2 -> if (!down) performGlobalAction(GLOBAL_ACTION_HOME)
+        }
+    }
+
+    private fun scroll(sx: Float, sy: Float) {
+        pendingScrollX += sx; pendingScrollY += sy
+        if (scrollQueued) return
+        scrollQueued = true
+        main.postDelayed({
+            scrollQueued = false
+            val step = dp(110f)
+            val dy = max(-6f, min(6f, pendingScrollY)) * step
+            val dx = max(-6f, min(6f, pendingScrollX)) * step
+            pendingScrollX = 0f; pendingScrollY = 0f
+            // wheel down (+y) shows content further down: the finger moves up
+            swipeAt(cursorX, cursorY, -dx, -dy, 160L)
+        }, 60L)
+    }
+
+    private fun swipeAt(x: Float, y: Float, dx: Float, dy: Float, ms: Long) {
+        val w = screenWidth() - 1f; val h = screenHeight() - 1f
+        val ex = min(max(x + dx, 1f), w); val ey = min(max(y + dy, 1f), h)
+        stroke(listOf(floatArrayOf(x, y), floatArrayOf(ex, ey)), ms)
+    }
+
+    // ------------------------------------------------------------------ gestures
+    private fun mouseGesture() {
+        val prefs = getSharedPreferences(LinkService.PREFS, MODE_PRIVATE)
+        val dirs = directions(gesture, dp(48f))
+        if (dirs.isEmpty() || !prefs.getBoolean("gestures", true)) {
+            performGlobalAction(GLOBAL_ACTION_BACK)          // plain right-click
+            return
+        }
         val h = screenHeight().toFloat()
-        val x = min(max(nx * (w - 1), 0f), w - 1)
-        val y = min(max(ny * (h - 1), 0f), h - 1)
-        val node = cursor ?: return
-        val lp = node.layoutParams as WindowManager.LayoutParams
-        if (pressing) {
-            // drag: keep the gesture alive by replaying a stroke to the new point
-            stroke(cursorX, cursorY, x, y, 1L)
-        }
-        lp.x = x.toInt()
-        lp.y = y.toInt()
-        runCatching { wm?.updateViewLayout(node, lp) }
-        cursorX = x
-        cursorY = y
-    }
-
-    fun click(down: Boolean) {
-        if (down) {
-            pressing = true
-        } else {
-            pressing = false
-            stroke(cursorX, cursorY, cursorX, cursorY, 1L)
+        when (dirs.joinToString("")) {
+            "L" -> performGlobalAction(GLOBAL_ACTION_BACK)
+            "R" -> {}                                        // Android has no global "forward"
+            "U" -> swipeAt(cursorX, h * 0.7f, 0f, -min(h * 0.6f, travel(gesture) * 2.5f), 220L)
+            "D" -> swipeAt(cursorX, h * 0.3f, 0f, min(h * 0.6f, travel(gesture) * 2.5f), 220L)
+            "DR" -> performGlobalAction(GLOBAL_ACTION_HOME)  // minimise app
+            "UR" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+            "UD" -> swipeAt(screenWidth() / 2f, h * 0.22f, 0f, h * 0.45f, 450L) // refresh
+            else -> performGlobalAction(GLOBAL_ACTION_BACK)
         }
     }
 
-    fun scroll(sy: Float) {
-        val distance = 240f * (if (sy < 0) -1 else 1) * min(max(kotlin.math.abs(sy), 1f), 5f)
-        val target = min(max(cursorY + distance, 0f), screenHeight() - 1f)
-        stroke(cursorX, cursorY, cursorX, target, 180L)
-        moveTo(cursorX / screenWidth(), target / screenHeight())
+    /** Stroke as a list of L/R/U/D moves, ignoring wobble under minLen. */
+    private fun directions(pts: List<FloatArray>, minLen: Float): List<Char> {
+        val out = ArrayList<Char>()
+        if (pts.size < 2) return out
+        var ax = pts[0][0]; var ay = pts[0][1]
+        for (p in pts) {
+            val dx = p[0] - ax; val dy = p[1] - ay
+            if (hypot(dx, dy) < minLen) continue
+            val d = if (abs(dx) > abs(dy)) (if (dx > 0) 'R' else 'L') else (if (dy > 0) 'D' else 'U')
+            if (out.isEmpty() || out.last() != d) out.add(d)
+            ax = p[0]; ay = p[1]
+        }
+        return out
     }
 
-    fun typeText(text: String) {
-        val node = rootInActiveWindow ?: return
-        val args = android.os.Bundle()
-        val input = node.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
-        if (input != null) {
-            args.putCharSequence(
-                android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                text
-            )
-            input.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        }
+    private fun travel(pts: List<FloatArray>): Float {
+        var t = 0f
+        for (i in 1 until pts.size) t += hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+        return t
     }
 
-    fun back(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
-    fun home(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+    private fun downsample(pts: List<FloatArray>): List<FloatArray> {
+        if (pts.size <= 40) return pts
+        val step = pts.size / 40f
+        return (0 until 40).map { pts[(it * step).toInt()] } + listOf(pts.last())
+    }
 
-    private fun stroke(fromX: Float, fromY: Float, toX: Float, toY: Float, ms: Long) {
-        val path = Path().apply {
-            moveTo(fromX, fromY)
-            lineTo(toX, toY)
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, ms))
+    private fun stroke(pts: List<FloatArray>, ms: Long) {
+        val p = Path()
+        p.moveTo(pts[0][0], pts[0][1])
+        if (pts.size == 1) p.lineTo(pts[0][0], pts[0][1])
+        for (i in 1 until pts.size) p.lineTo(pts[i][0], pts[i][1])
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, max(1L, ms)))
             .build()
-        dispatchGesture(gesture, null, null)
+        dispatchGesture(g, null, null)
+    }
+
+    // ------------------------------------------------------------------ keyboard
+    private fun mod(name: String) = held.contains("KEY_LEFT$name") || held.contains("KEY_RIGHT$name")
+
+    private fun key(k: String, down: Boolean) {
+        if (k.isEmpty()) return
+        if (!down) {
+            held.remove(k)
+            return
+        }
+        held.add(k)
+        if (k.endsWith("CTRL") || k.endsWith("ALT") || k.endsWith("SHIFT")) return
+        if (k == "KEY_CAPSLOCK") { capsLock = !capsLock; return }
+        val ctrl = mod("CTRL"); val alt = mod("ALT"); val shift = mod("SHIFT")
+
+        // direct-control keys first (work everywhere, not only in text fields)
+        when {
+            k == "KEY_ESC" -> { performGlobalAction(GLOBAL_ACTION_BACK); return }
+            k == "KEY_LEFTMETA" || k == "KEY_RIGHTMETA" -> {
+                performGlobalAction(GLOBAL_ACTION_HOME); return }
+            k == "KEY_SYSRQ" -> { screenshot(); return }
+            alt && k == "KEY_TAB" -> { performGlobalAction(GLOBAL_ACTION_RECENTS); return }
+            alt && shift && (k == "KEY_UP" || k == "KEY_DOWN") -> {
+                brightness(if (k == "KEY_UP") 1 else -1); return }
+            alt && (k == "KEY_UP" || k == "KEY_DOWN") -> {
+                volume(k == "KEY_UP"); return }
+        }
+
+        val field = editable()
+        if (field == null) {
+            when (k) {
+                "KEY_BACKSPACE" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                "KEY_UP" -> swipeAt(cursorX, cursorY, 0f, dp(120f), 140L)
+                "KEY_DOWN" -> swipeAt(cursorX, cursorY, 0f, -dp(120f), 140L)
+                "KEY_PAGEUP" -> swipeAt(cursorX, screenHeight() * 0.25f, 0f, screenHeight() * 0.55f, 200L)
+                "KEY_PAGEDOWN", "KEY_SPACE" ->
+                    swipeAt(cursorX, screenHeight() * 0.8f, 0f, -screenHeight() * 0.55f, 200L)
+                "KEY_ENTER" -> stroke(listOf(floatArrayOf(cursorX, cursorY)), 1L)
+            }
+            return
+        }
+        // editing shortcuts
+        if (ctrl) {
+            when (k) {
+                "KEY_A" -> select(field, 0, currentText(field).length)
+                "KEY_C", "KEY_INSERT" -> field.performAction(AccessibilityNodeInfo.ACTION_COPY)
+                "KEY_X" -> field.performAction(AccessibilityNodeInfo.ACTION_CUT)
+                "KEY_V" -> field.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                // Ctrl+Z: Android exposes no undo action to accessibility services
+            }
+            return
+        }
+        if (shift && k == "KEY_INSERT") { field.performAction(AccessibilityNodeInfo.ACTION_PASTE); return }
+        if (shift && k == "KEY_DELETE") { field.performAction(AccessibilityNodeInfo.ACTION_CUT); return }
+        when (k) {
+            "KEY_BACKSPACE" -> deleteChars(field, before = true)
+            "KEY_DELETE" -> deleteChars(field, before = false)
+            "KEY_LEFT", "KEY_RIGHT" -> moveCaret(field, if (k == "KEY_LEFT") -1 else 1, shift)
+            "KEY_HOME" -> select(field, 0, 0)
+            "KEY_END" -> currentText(field).length.let { select(field, it, it) }
+            "KEY_UP", "KEY_DOWN" -> field.performAction(
+                if (k == "KEY_UP") AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY
+                else AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                Bundle().apply { putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT,
+                    AccessibilityNodeInfo.MOVEMENT_GRANULARITY_LINE) })
+            "KEY_ENTER" -> enter(field)
+            "KEY_TAB" -> insert(field, "\t")
+            else -> charFor(k, shift)?.let { insert(field, it) }
+        }
+    }
+
+    private fun charFor(k: String, shift: Boolean): String? {
+        if (k.length == 5 && k.startsWith("KEY_") && k[4] in 'A'..'Z') {
+            val upper = shift xor capsLock
+            return if (upper) k.substring(4) else k.substring(4).lowercase()
+        }
+        val pair = SYMBOLS[k] ?: return null
+        return if (shift) pair.second else pair.first
+    }
+
+    private val SYMBOLS = mapOf(
+        "KEY_1" to ("1" to "!"), "KEY_2" to ("2" to "@"), "KEY_3" to ("3" to "#"),
+        "KEY_4" to ("4" to "$"), "KEY_5" to ("5" to "%"), "KEY_6" to ("6" to "^"),
+        "KEY_7" to ("7" to "&"), "KEY_8" to ("8" to "*"), "KEY_9" to ("9" to "("),
+        "KEY_0" to ("0" to ")"), "KEY_MINUS" to ("-" to "_"), "KEY_EQUAL" to ("=" to "+"),
+        "KEY_LEFTBRACE" to ("[" to "{"), "KEY_RIGHTBRACE" to ("]" to "}"),
+        "KEY_BACKSLASH" to ("\\" to "|"), "KEY_SEMICOLON" to (";" to ":"),
+        "KEY_APOSTROPHE" to ("'" to "\""), "KEY_GRAVE" to ("`" to "~"),
+        "KEY_COMMA" to ("," to "<"), "KEY_DOT" to ("." to ">"), "KEY_SLASH" to ("/" to "?"),
+        "KEY_SPACE" to (" " to " "),
+    )
+
+    private fun editable(): AccessibilityNodeInfo? {
+        val f = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        return if (f.isEditable) f else null
+    }
+
+    private fun fieldKey(n: AccessibilityNodeInfo) = "${n.windowId}:${n.viewIdResourceName}"
+
+    private fun currentText(n: AccessibilityNodeInfo): String {
+        if (n.isPassword) return shadow[fieldKey(n)]?.toString() ?: ""
+        if (Build.VERSION.SDK_INT >= 26 && n.isShowingHintText) return ""
+        return n.text?.toString() ?: ""
+    }
+
+    private fun selection(n: AccessibilityNodeInfo, len: Int): Pair<Int, Int> {
+        var s = n.textSelectionStart; var e = n.textSelectionEnd
+        if (s < 0 || e < 0 || n.isPassword) { s = len; e = len }
+        return min(s, e).coerceIn(0, len) to max(s, e).coerceIn(0, len)
+    }
+
+    private fun setText(n: AccessibilityNodeInfo, text: String, caret: Int) {
+        if (n.isPassword) shadow[fieldKey(n)] = StringBuilder(text)
+        n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        })
+        select(n, caret, caret)
+    }
+
+    private fun select(n: AccessibilityNodeInfo, start: Int, end: Int) {
+        n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+        })
+    }
+
+    private fun insert(n: AccessibilityNodeInfo, s: String) {
+        val t = currentText(n)
+        val (a, b) = selection(n, t.length)
+        setText(n, t.substring(0, a) + s + t.substring(b), a + s.length)
+    }
+
+    private fun deleteChars(n: AccessibilityNodeInfo, before: Boolean) {
+        val t = currentText(n)
+        val (a, b) = selection(n, t.length)
+        when {
+            a != b -> setText(n, t.substring(0, a) + t.substring(b), a)
+            before && a > 0 -> setText(n, t.substring(0, a - 1) + t.substring(a), a - 1)
+            !before && a < t.length -> setText(n, t.substring(0, a) + t.substring(a + 1), a)
+        }
+    }
+
+    private fun moveCaret(n: AccessibilityNodeInfo, by: Int, extend: Boolean) {
+        val t = currentText(n)
+        var s = n.textSelectionStart; var e = n.textSelectionEnd
+        if (s < 0 || e < 0) { s = t.length; e = t.length }
+        val ne = (e + by).coerceIn(0, t.length)
+        select(n, if (extend) s else ne, ne)
+    }
+
+    private fun enter(n: AccessibilityNodeInfo) {
+        val multi = n.isMultiLine
+        if (!multi && Build.VERSION.SDK_INT >= 30) {
+            // "Go"/"Search"/"Send" of single-line fields
+            n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        } else {
+            insert(n, "\n")
+        }
+    }
+
+    // ------------------------------------------------------------------ device keys
+    private fun volume(up: Boolean) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+            if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+            AudioManager.FLAG_SHOW_UI)
+    }
+
+    private fun brightness(dir: Int) {
+        if (!Settings.System.canWrite(this)) {
+            LinkService.instance?.note("Allow \"Modify system settings\" for edgeflow to " +
+                "change brightness from the PC")
+            runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    android.net.Uri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            return
+        }
+        val cr = contentResolver
+        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE,
+            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+        val cur = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128)
+        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS,
+            (cur + dir * 24).coerceIn(4, 255))
+    }
+
+    /** PrintScreen / Ctrl+Alt+S: capture the screen and send it to the PC. */
+    fun screenshot() {
+        if (Build.VERSION.SDK_INT < 30) {
+            if (Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            LinkService.instance?.note("Screenshots to the PC need Android 11 or newer " +
+                "(saved on the phone instead)")
+            return
+        }
+        hideCursorForShot()
+        main.postDelayed({
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        showCursor()
+                        val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                        result.hardwareBuffer.close()
+                        val bmp = hw?.copy(Bitmap.Config.ARGB_8888, false) ?: return
+                        Thread({
+                            val out = ByteArrayOutputStream()
+                            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            val name = "screenshot-" + SimpleDateFormat("yyyyMMdd-HHmmss",
+                                Locale.US).format(Date()) + ".png"
+                            LinkService.instance?.sendBytes(name, out.toByteArray())
+                        }, "edgeflow-shot").start()
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        showCursor()
+                        LinkService.instance?.note("Screenshot failed (code $errorCode)")
+                    }
+                })
+        }, 120L)
+    }
+
+    private fun hideCursorForShot() {
+        cursor?.let { runCatching { wm?.removeView(it) } }
+        cursor = null
     }
 }

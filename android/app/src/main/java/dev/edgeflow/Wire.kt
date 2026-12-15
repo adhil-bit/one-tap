@@ -23,6 +23,10 @@ object Wire {
     const val INPUT = "in"
     const val CLIP = "clip"
     const val CTRL = "ctl"
+    const val FILE_OFFER = "foffer"
+    const val FILE_DATA = "fdata"
+    const val FILE_DONE = "fdone"
+    const val CHUNK = 256 * 1024
     const val PING = "ping"
     const val PONG = "pong"
     const val BYE = "bye"
@@ -88,15 +92,18 @@ class FrameReader(private val input: InputStream) {
 
 /** Blocking client link to a PC host. Run on a background thread. */
 class NetClient(
-    private val host: String,
+    val host: String,
     private val port: Int,
     private val code: String,
+    private val deviceId: String,
     private val deviceName: String,
     private val width: Int,
     private val height: Int,
+    private val edge: String,
     private val onEvent: (Frame) -> Unit,
     private val onClosed: (String) -> Unit,
 ) {
+    val isOpen: Boolean get() = running
     private var socket: Socket? = null
     private var out: OutputStream? = null
     @Volatile private var running = false
@@ -106,6 +113,7 @@ class NetClient(
         val s = Socket()
         s.connect(InetSocketAddress(host, port), timeoutMs)
         s.tcpNoDelay = true
+        s.soTimeout = timeoutMs          // handshake must not hang forever
         socket = s
         out = s.getOutputStream()
         val reader = FrameReader(s.getInputStream())
@@ -115,16 +123,23 @@ class NetClient(
         val nonce = challenge.header.optString("nonce")
         val key = Wire.pairingKey(code)
         val auth = JSONObject()
-            .put("id", java.util.UUID.randomUUID().toString().take(8))
+            .put("id", deviceId)
             .put("name", deviceName)
             .put("platform", "android")
             .put("w", width)
             .put("h", height)
+            .put("edge", edge)
             .put("proof", Wire.proof(key, nonce, deviceName))
         out!!.write(Wire.pack(Wire.AUTH, auth))
         out!!.flush()
         val reply = readUntil(reader, Wire.WELCOME, timeoutMs)
-            ?: throw IllegalStateException("pairing rejected (wrong code?)")
+            ?: throw IllegalStateException("no answer from the PC")
+        if (reply.type == Wire.REJECT) {
+            try { s.close() } catch (_: Exception) {}
+            socket = null
+            throw IllegalStateException("wrong pairing code")
+        }
+        s.soTimeout = 0
         running = true
         Thread({
             try {
@@ -159,6 +174,22 @@ class NetClient(
         } catch (e: Exception) {
             close("send failed")
         }
+    }
+
+    /** Send a file (blocking; call off the UI thread). */
+    fun sendFile(name: String, size: Long, input: java.io.InputStream, fileId: Int) {
+        send(Wire.FILE_OFFER, JSONObject().put("i", fileId).put("name", name).put("size", size))
+        val buf = ByteArray(Wire.CHUNK)
+        var sent = 0L
+        input.use { ins ->
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                send(Wire.FILE_DATA, JSONObject().put("i", fileId), buf.copyOf(n))
+                sent += n
+            }
+        }
+        send(Wire.FILE_DONE, JSONObject().put("i", fileId).put("name", name).put("size", sent))
     }
 
     fun close(why: String = "closed") {
