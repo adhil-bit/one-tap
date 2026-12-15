@@ -128,7 +128,11 @@ class AudioReceiver(
 
     private fun parseAndQueue(b: ByteArray, len: Int): Int? {
         if (len <= HEADER) return null
-        val bb = ByteBuffer.wrap(b, 0, len)
+        // The PC packs the header little-endian (audio.py: "<4sIQIH"). A
+        // ByteBuffer is big-endian by default, which turned 48000 Hz into
+        // ~3 billion Hz - every packet failed the rate check and was dropped,
+        // so speaker sync was silent.
+        val bb = ByteBuffer.wrap(b, 0, len).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val magic = ByteArray(4).also { bb.get(it) }
         if (String(magic, Charsets.US_ASCII) != "EFAU") return null
         val seq = bb.int
