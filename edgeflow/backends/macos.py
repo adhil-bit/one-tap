@@ -266,6 +266,14 @@ class MacBackend(InputBackend):
             mask |= 1 << t
 
         def on_event(proxy, etype, event, refcon):
+            # macOS switches a tap off when it is slow or on some user input
+            # (kCGEventTapDisabledByTimeout / ByUserInput) and never back on:
+            # the mouse would silently stop crossing. Turn it back on.
+            if etype in (0xFFFFFFFE, 0xFFFFFFFF):
+                if self._tap:
+                    self.cg.CGEventTapEnable(ctypes.c_void_p(self._tap), True)
+                    emit("[edgeflow] macOS paused the input tap - re-enabled")
+                return event
             if not event or not self._cb:
                 return event
             if self.cg.CGEventGetIntegerValueField(

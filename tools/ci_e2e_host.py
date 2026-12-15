@@ -244,13 +244,17 @@ def run_checks(app, home, log_path):
     code = json.load(open(cfg_path))["code"]
 
     # discovery
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(2)
-    u.sendto(json.dumps({"edgeflow": "find", "v": 1}).encode(), ("127.0.0.1", 47820))
-    try:
-        reply = json.loads(u.recvfrom(2048)[0])
-        check("tablet discovers the PC", reply.get("edgeflow") == "here", reply.get("name", ""))
-    except socket.timeout:
-        check("tablet discovers the PC", False, "no reply on UDP 47820")
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(1.5)
+    reply = None
+    for _ in range(4):                    # like the app's "Search again"
+        u.sendto(json.dumps({"edgeflow": "find", "v": 1}).encode(), ("127.0.0.1", 47820))
+        try:
+            reply = json.loads(u.recvfrom(2048)[0])
+            break
+        except socket.timeout:
+            continue
+    check("tablet discovers the PC", bool(reply) and reply.get("edgeflow") == "here",
+          (reply or {}).get("name", "no reply on UDP 47820"))
 
     tab = Tablet(47821, code, edge="left")
     check("tablet pairs (plain TCP, like the APK)", tab.ok)
@@ -297,6 +301,7 @@ def run_checks(app, home, log_path):
                 skip("mouse crossing", f"this Mac lacks {macperm.missing_text(st)}")
                 return
         move, key, pos, warp, w, h = win_input() if sys.platform == "win32" else mac_input()
+        print(f"(input: screen {w}x{h}, cursor at {pos()})", flush=True)
         K_A, K_CTRL, K_ALT, K_BACK, K_1 = KEYS[sys.platform]
         warp(w // 2, h // 2); time.sleep(0.2)
         for _ in range(60):                 # push left, like a real mouse
