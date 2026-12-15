@@ -45,6 +45,7 @@ KEYSYM_OF_KEY = {
     "KEY_UP": "Up", "KEY_DOWN": "Down", "KEY_LEFT": "Left", "KEY_RIGHT": "Right",
     "KEY_HOME": "Home", "KEY_END": "End", "KEY_PAGEUP": "Prior",
     "KEY_PAGEDOWN": "Next", "KEY_INSERT": "Insert", "KEY_DELETE": "Delete",
+    "KEY_SYSRQ": "Print",
 }
 for _i in range(1, 13):
     KEYSYM_OF_KEY[f"KEY_F{_i}"] = f"F{_i}"
