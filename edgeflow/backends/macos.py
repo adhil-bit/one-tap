@@ -26,6 +26,13 @@ kCGEventLeftMouseDown, kCGEventLeftMouseUp = 1, 2
 kCGEventRightMouseDown, kCGEventRightMouseUp = 3, 4
 kCGEventMouseMoved, kCGEventLeftMouseDragged = 5, 6
 kCGEventKeyDown, kCGEventKeyUp = 10, 11
+kCGEventFlagsChanged = 12          # Ctrl/Option/Shift/Cmd: never a key down/up
+# which flag bit says a modifier key is down
+MOD_FLAG = {"KEY_LEFTCTRL": 0x40000, "KEY_RIGHTCTRL": 0x40000,
+            "KEY_LEFTALT": 0x80000, "KEY_RIGHTALT": 0x80000,
+            "KEY_LEFTSHIFT": 0x20000, "KEY_RIGHTSHIFT": 0x20000,
+            "KEY_LEFTMETA": 0x100000, "KEY_RIGHTMETA": 0x100000,
+            "KEY_CAPSLOCK": 0x10000}
 kCGEventOtherMouseDown, kCGEventOtherMouseUp = 25, 26
 kCGEventScrollWheel = 22
 kCGHIDEventTap = 0
@@ -91,6 +98,7 @@ class MacBackend(InputBackend):
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._last = (0, 0)
+        self._mods_down: set[str] = set()
         self._clip = make_clipboard()
         self._pressed_flags = 0
 
@@ -119,6 +127,11 @@ class MacBackend(InputBackend):
                                         CFUNCTYPE_TAP, ctypes.c_void_p]
         cg.CGEventTapEnable.argtypes = [ctypes.c_void_p, ctypes.c_bool]
         cg.CGEventGetIntegerValueField.restype = ctypes.c_int64
+        cg.CGEventGetFlags.restype = ctypes.c_uint64
+        cg.CGEventGetFlags.argtypes = [ctypes.c_void_p]
+        cg.CGAssociateMouseAndMouseCursorPosition.argtypes = [ctypes.c_bool]
+        cg.CGDisplayHideCursor.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayShowCursor.argtypes = [ctypes.c_uint32]
         cg.CGEventGetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
         cg.CGEventGetFlags.restype = ctypes.c_uint64
         cg.CGEventGetFlags.argtypes = [ctypes.c_void_p]
@@ -220,10 +233,22 @@ class MacBackend(InputBackend):
         if cb is not None:
             self._cb = cb
         self._swallow = True
+        # Dropping events in the tap does not stop the cursor on macOS: detach
+        # it from the mouse (deltas keep coming) and hide it while on a device.
+        try:
+            self.cg.CGAssociateMouseAndMouseCursorPosition(False)
+            self.cg.CGDisplayHideCursor(0)
+        except (OSError, AttributeError):
+            pass
         return True
 
     def release_input(self) -> None:
         self._swallow = False
+        try:
+            self.cg.CGAssociateMouseAndMouseCursorPosition(True)
+            self.cg.CGDisplayShowCursor(0)
+        except (OSError, AttributeError):
+            pass
 
     def grab_keys(self) -> bool:
         self._swallow = True
@@ -237,7 +262,7 @@ class MacBackend(InputBackend):
         for t in (kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp,
                   kCGEventRightMouseDown, kCGEventRightMouseUp, kCGEventOtherMouseDown,
                   kCGEventOtherMouseUp, kCGEventScrollWheel, kCGEventKeyDown,
-                  kCGEventKeyUp):
+                  kCGEventKeyUp, kCGEventFlagsChanged, kCGEventLeftMouseDragged):
             mask |= 1 << t
 
         def on_event(proxy, etype, event, refcon):
@@ -268,8 +293,13 @@ class MacBackend(InputBackend):
         self.cf.CFRunLoopAddSource(self._runloop, ctypes.c_void_p(source),
                                    self._cfstr("kCFRunLoopCommonModes"))
         self.cg.CGEventTapEnable(ctypes.c_void_p(tap), True)
+        # Without argtypes ctypes can't pass the 0.1 s timeout: this raised on
+        # the first call and killed the capture thread (the mouse never crossed).
+        self.cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
+        self.cf.CFRunLoopRunInMode.restype = ctypes.c_int32
+        mode = self._cfstr("kCFRunLoopDefaultMode")
         while not self._stop.is_set():
-            self.cf.CFRunLoopRunInMode(self._cfstr("kCFRunLoopDefaultMode"), 0.1, True)
+            self.cf.CFRunLoopRunInMode(mode, 0.1, True)
 
     def _cfstr(self, name: str):
         self.cf.CFStringCreateWithCString.restype = ctypes.c_void_p
@@ -308,6 +338,16 @@ class MacBackend(InputBackend):
             name = VK_TO_KEY.get(code)
             if name:
                 self._cb(E.key(name, etype == kCGEventKeyDown), x, y, dx, dy)
+        elif etype == kCGEventFlagsChanged:
+            code = self.cg.CGEventGetIntegerValueField(ctypes.c_void_p(event), 9)
+            name = VK_TO_KEY.get(code)
+            bit = MOD_FLAG.get(name or "")
+            if bit:
+                flags = int(self.cg.CGEventGetFlags(ctypes.c_void_p(event)))
+                down = bool(flags & bit)
+                if (name in self._mods_down) != down:
+                    (self._mods_down.add if down else self._mods_down.discard)(name)
+                    self._cb(E.key(name, down), x, y, dx, dy)
 
     def _poll_loop(self) -> None:
         last = self.pointer()

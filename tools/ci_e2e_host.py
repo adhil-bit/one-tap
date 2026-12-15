@@ -153,6 +153,65 @@ def win_input():
     return move, key, pos, warp, w, h
 
 
+# --------------------------------------------------------------- macOS input
+def mac_input():
+    import ctypes
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+
+    class P(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+    cg.CGEventCreate.restype = ctypes.c_void_p
+    cg.CGEventCreate.argtypes = [ctypes.c_void_p]
+    cg.CGEventGetLocation.restype = P
+    cg.CGEventGetLocation.argtypes = [ctypes.c_void_p]
+    cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+    cg.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, P, ctypes.c_uint32]
+    cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+    cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
+    cg.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
+    cg.CGEventSetType.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+    cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    cg.CGWarpMouseCursorPosition.argtypes = [P]
+    cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
+    cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
+    cg.CGMainDisplayID.restype = ctypes.c_uint32
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    mods = {59: 0x40000, 58: 0x80000}            # left Control, left Option
+    held = {"flags": 0}
+
+    def pos():
+        e = cg.CGEventCreate(None); p = cg.CGEventGetLocation(e); cf.CFRelease(e)
+        return int(p.x), int(p.y)
+
+    def move(dx, dy):
+        x, y = pos()
+        e = cg.CGEventCreateMouseEvent(None, 5, P(x + dx, y + dy), 0)
+        cg.CGEventSetIntegerValueField(e, 4, dx)          # kCGMouseEventDeltaX
+        cg.CGEventSetIntegerValueField(e, 5, dy)
+        cg.CGEventPost(0, e); cf.CFRelease(e)
+
+    def key(code, down=True):
+        e = cg.CGEventCreateKeyboardEvent(None, code, down)
+        if code in mods:                                    # like a real keyboard
+            held["flags"] = (held["flags"] | mods[code]) if down else (held["flags"] & ~mods[code])
+            cg.CGEventSetType(e, 12)                        # kCGEventFlagsChanged
+        cg.CGEventSetFlags(e, held["flags"])
+        cg.CGEventPost(0, e); cf.CFRelease(e)
+
+    def warp(x, y):
+        cg.CGWarpMouseCursorPosition(P(x, y))
+
+    d = cg.CGMainDisplayID()
+    return move, key, pos, warp, int(cg.CGDisplayPixelsWide(d)), int(cg.CGDisplayPixelsHigh(d))
+
+
+# key codes for the checks: A, LCtrl, LAlt, Backspace, 1
+KEYS = {"win32": (0x41, 0xA2, 0xA4, 0x08, 0x31), "darwin": (0, 59, 58, 51, 18)}
+
+
 def main(binary):
     home = tempfile.mkdtemp(prefix="ef-e2e-")
     env = dict(os.environ, HOME=home, USERPROFILE=home, EDGEFLOW_TEST_ACCEPT_INJECTED="1")
@@ -230,8 +289,15 @@ def run_checks(app, home, log_path):
     time.sleep(1)
     check("phone notification reaches the PC", "Bank: 482913" in open(log_path, errors="replace").read())
 
-    if sys.platform == "win32":
-        move, key, pos, warp, w, h = win_input()
+    if sys.platform in ("win32", "darwin"):
+        if sys.platform == "darwin":
+            from edgeflow import macperm
+            st = macperm.status() or {}
+            if not all(st.values()):
+                skip("mouse crossing", f"this Mac lacks {macperm.missing_text(st)}")
+                return
+        move, key, pos, warp, w, h = win_input() if sys.platform == "win32" else mac_input()
+        K_A, K_CTRL, K_ALT, K_BACK, K_1 = KEYS[sys.platform]
         warp(w // 2, h // 2); time.sleep(0.2)
         for _ in range(60):                 # push left, like a real mouse
             move(-40, 0); time.sleep(0.01)
@@ -249,32 +315,29 @@ def run_checks(app, home, log_path):
         now = pos()
         check("PC cursor stays parked while on the tablet",
               abs(now[0] - parked[0]) + abs(now[1] - parked[1]) <= 2, f"{parked} -> {now}")
-        key(0x41); key(0x41, False)                       # 'A'
+        key(K_A); key(K_A, False)
         check("typing goes to the tablet", tab.wait(
             lambda f: f[0] == "in" and f[1].get("k") == "KEY_A", 3) is not None)
-        for vk in (0xA2, 0xA4, 0x08):                     # LCtrl, LAlt, Backspace
-            key(vk)
-        for vk in (0x08, 0xA4, 0xA2):
-            key(vk, False)
+        for vk in (K_CTRL, K_ALT, K_BACK):
+            key(vk); time.sleep(0.05)
+        for vk in (K_BACK, K_ALT, K_CTRL):
+            key(vk, False); time.sleep(0.05)
         check("Ctrl+Alt+Backspace brings the mouse back", tab.wait(ctl("leave"), 3) is not None)
         time.sleep(0.4)
-        for vk in (0xA2, 0xA4, 0x31):                     # Ctrl+Alt+1
-            key(vk)
-        for vk in (0x31, 0xA4, 0xA2):
-            key(vk, False)
+        for vk in (K_CTRL, K_ALT, K_1):                   # Ctrl+Alt+1
+            key(vk); time.sleep(0.05)
+        for vk in (K_1, K_ALT, K_CTRL):
+            key(vk, False); time.sleep(0.05)
         time.sleep(0.6)
         check("Ctrl+Alt+1 jumps to the tablet", tab.count(ctl("enter")) >= 2)
         tab.send("ctl", {"action": "release"})
         time.sleep(0.6)
         check("tablet 'Return cursor' brings it back", tab.count(ctl("leave")) >= 2)
-    elif sys.platform == "darwin":
-        log = open(log_path, errors="replace").read()
-        skip("mouse crossing", "a CI Mac can't grant Accessibility/Input Monitoring")
-        check("host asks for the macOS permissions it needs",
-              "Accessibility" in log or "Input Monitoring" in log or "-> " in log)
     else:
         skip("mouse crossing", "covered by tests/test_x11_e2e.py")
 
+    log = open(log_path, errors="replace").read()
+    check("no crashed threads in the host", "Traceback" not in log)
     tab.send("ctl", {"action": "set_edge", "side": "top"})
     check("tablet can change its edge", tab.wait(
         lambda f: f[0] == "ctl" and f[1].get("action") == "layout" and f[1].get("side") == "top", 4)
