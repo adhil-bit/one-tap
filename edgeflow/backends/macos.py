@@ -162,6 +162,7 @@ class MacBackend(InputBackend):
 
     def warp(self, x, y):
         self.cg.CGWarpMouseCursorPosition(CGPoint(float(x), float(y)))
+        self._last = (int(x), int(y))     # a warp is not a user movement
 
     def _post(self, ev) -> None:
         if not ev:
@@ -284,6 +285,10 @@ class MacBackend(InputBackend):
         self._last = (x, y)
         w, h = self.screen_size()
         if etype in (kCGEventMouseMoved, kCGEventLeftMouseDragged):
+            # the raw device delta: correct even while the cursor is parked or
+            # right after a warp (location differences are not)
+            dx = int(self.cg.CGEventGetIntegerValueField(ctypes.c_void_p(event), 4))
+            dy = int(self.cg.CGEventGetIntegerValueField(ctypes.c_void_p(event), 5))
             self._cb(E.move(x / max(w - 1, 1), y / max(h - 1, 1)), x, y, dx, dy)
         elif etype in (kCGEventLeftMouseDown, kCGEventRightMouseDown,
                        kCGEventOtherMouseDown):
