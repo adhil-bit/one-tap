@@ -41,6 +41,31 @@ WAYLAND_HELP = ("Ubuntu is using Wayland, which doesn't let apps follow the mous
                 "login screen, choose \"Ubuntu on Xorg\" and log in again.")
 
 
+SETUP_SCRIPT = "/usr/lib/edgeflow/edgeflow-setup"
+
+
+def switch_to_xorg() -> tuple[bool, str]:
+    """Run the packaged setup script as root (password prompt via pkexec)."""
+    import os
+    import shutil
+    import subprocess
+    from .util import system_env
+    if not os.path.exists(SETUP_SCRIPT):
+        return False, ("Install edgeflow from the .deb to switch automatically, or run:\n"
+                       "sudo sed -i 's/^#\\?WaylandEnable=.*/WaylandEnable=false/' "
+                       "/etc/gdm3/custom.conf")
+    if not shutil.which("pkexec"):
+        return False, f"Run in a terminal:  sudo {SETUP_SCRIPT} xorg"
+    try:
+        r = subprocess.run(["pkexec", SETUP_SCRIPT, "xorg"], env=system_env(),
+                           capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if r.returncode != 0:
+        return False, (r.stderr or r.stdout or "cancelled").strip()
+    return True, (r.stdout.strip() or "Done.") + "\n\nRestart the computer to finish."
+
+
 def on_wayland() -> bool:
     import os
     import sys
@@ -523,8 +548,50 @@ def run() -> int:
         warn.pack(fill="x", pady=(12, 0), before=scroll_box)
         label(warn, "The mouse can't cross on Wayland", "btn", "#92400E", "#FEF3E2").pack(
             anchor="w")
-        autowrap(label(warn, WAYLAND_HELP, "small", "#92400E", "#FEF3E2"), 36).pack(
+        autowrap(label(warn, WAYLAND_HELP + " Or click below: it asks for your password, "
+                       "then restart the computer.", "small", "#92400E", "#FEF3E2"), 36).pack(
             anchor="w", fill="x", pady=(2, 0))
+
+        def do_switch() -> None:
+            def work() -> None:
+                ok, msg = switch_to_xorg()
+                results.put(("xorg", (ok, msg)))
+            threading.Thread(target=work, name="ef-xorg", daemon=True).start()
+
+        Pill(warn, "Switch to Xorg", do_switch, kind="primary", height=34,
+             bg="#FEF3E2").pack(anchor="w", pady=(8, 0))
+
+    # macOS: Accessibility + Input Monitoring, requested and checked live
+    from . import macperm
+    mac_st = macperm.status()
+    if mac_st is not None and not all(mac_st.values()):
+        macperm.request()                      # macOS shows its own prompts
+        mwarn = tk.Frame(body, background="#FEF3E2", padx=16, pady=12,
+                         highlightthickness=1, highlightbackground="#F5D9A8")
+        mwarn.pack(fill="x", pady=(12, 0), before=scroll_box)
+        mtitle = label(mwarn, "", "btn", "#92400E", "#FEF3E2")
+        mtitle.pack(anchor="w")
+        autowrap(label(mwarn, "macOS blocks edgeflow from using the mouse and keyboard "
+                              "until you allow it. Turn edgeflow on in System Settings → "
+                              "Privacy & Security, then come back.", "small", "#92400E",
+                       "#FEF3E2"), 36).pack(anchor="w", fill="x", pady=(2, 0))
+        mrow = tk.Frame(mwarn, background="#FEF3E2")
+        mrow.pack(anchor="w", pady=(8, 0))
+        Pill(mrow, "Open Accessibility", lambda: macperm.open_settings("accessibility"),
+             height=34, bg="#FEF3E2").pack(side="left")
+        Pill(mrow, "Open Input Monitoring", lambda: macperm.open_settings("input"),
+             kind="ghost", height=34, bg="#FEF3E2").pack(side="left", padx=(8, 0))
+
+        def recheck() -> None:
+            st = macperm.status() or {}
+            if all(st.values()):
+                mwarn.destroy()
+                append_log("macOS permissions granted - restart sharing if the mouse "
+                           "doesn't cross yet")
+                return
+            mtitle.configure(text=f"Allow {macperm.missing_text(st)} for edgeflow")
+            root.after(2000, recheck)
+        root.after(100, recheck)
     c_out, conn = card(share)
     c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
     label(conn, "Connect a phone or tablet", "h2").pack(anchor="w")
@@ -1211,6 +1278,11 @@ def run() -> int:
         try:
             while True:
                 kind, msg = results.get_nowait()
+                if kind == "xorg":
+                    ok, text = msg
+                    (messagebox.showinfo if ok else messagebox.showwarning)(
+                        "edgeflow", text)
+                    continue
                 if kind == "notify":
                     show_notification(*msg)
                     continue

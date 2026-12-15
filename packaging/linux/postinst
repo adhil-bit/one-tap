@@ -1,0 +1,9 @@
+#!/bin/sh
+# edgeflow: switch the login screen to Xorg and open firewall ports, so the
+# mouse can cross to other devices and phones can find this PC. See
+# /usr/lib/edgeflow/edgeflow-setup; uninstalling edgeflow undoes it.
+set -e
+if [ "$1" = "configure" ]; then
+    /usr/lib/edgeflow/edgeflow-setup apply || true
+fi
+exit 0

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Undo edgeflow's system setup when the package is removed (not on upgrade).
+set -e
+case "$1" in
+    remove|deconfigure)
+        /usr/lib/edgeflow/edgeflow-setup revert || true
+        ;;
+esac
+exit 0

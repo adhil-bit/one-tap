@@ -60,6 +60,12 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: macOS permission helpers load on a real Mac
+        if: matrix.name == 'macos-arm64'
+        run: |
+          python -c "from edgeflow import macperm; st = macperm.status(); print('status', st); assert isinstance(st, dict)"
+          python -c "from edgeflow import macperm; macperm.request(); print('request ok')"
+
       - name: Build standalone binary
         shell: bash
         run: |
@@ -150,6 +156,11 @@ jobs:
           Categories=Utility;
           EOF
           sed -i 's/^          //' "$PKG/usr/share/applications/edgeflow.desktop"
+          # System setup at install (Xorg login + ufw ports), undone on removal.
+          mkdir -p "$PKG/usr/lib/edgeflow"
+          install -m 755 packaging/linux/edgeflow-setup "$PKG/usr/lib/edgeflow/edgeflow-setup"
+          install -m 755 packaging/linux/postinst "$PKG/DEBIAN/postinst"
+          install -m 755 packaging/linux/prerm "$PKG/DEBIAN/prerm"
           dpkg-deb --build --root-owner-group "$PKG" "dist/edgeflow_${VERSION}_amd64.deb"
           dpkg-deb --extract "dist/edgeflow_${VERSION}_amd64.deb" /tmp/verify
           /tmp/verify/usr/local/bin/edgeflow --help > /dev/null
