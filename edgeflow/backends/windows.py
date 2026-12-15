@@ -131,6 +131,7 @@ class WindowsBackend(InputBackend):
 
     def warp(self, x, y):
         user32.SetCursorPos(int(x), int(y))
+        self._last = (int(x), int(y))     # a warp is not a user movement
 
     # -- injection --------------------------------------------------------
     def _send(self, inp: INPUT) -> None:
@@ -200,8 +201,14 @@ class WindowsBackend(InputBackend):
                 if not (info.flags & LLMHF_INJECTED):
                     msg = w_param & 0xFFFF
                     x, y = info.pt.x, info.pt.y
-                    dx, dy = x - self._last[0], y - self._last[1]
-                    self._last = (x, y)
+                    if self._swallow and msg == WM_MOUSEMOVE:
+                        # Swallowed moves never reach the cursor, which stays
+                        # parked: the movement is relative to where it is.
+                        cx, cy = self.pointer()
+                        dx, dy = x - cx, y - cy
+                    else:
+                        dx, dy = x - self._last[0], y - self._last[1]
+                        self._last = (x, y)
                     w, h = self.screen_size()
                     if msg == WM_MOUSEMOVE:
                         self._cb(E.move(x / max(w - 1, 1), y / max(h - 1, 1)),

@@ -44,6 +44,8 @@ jobs:
           set -o pipefail
           xvfb-run -a --server-args="-screen 0 1920x1080x24" \
             python3 -X faulthandler -m unittest discover -s tests -p "test_x11.py" -v 2>&1 | tee x11.log
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            python3 -X faulthandler -m unittest discover -s tests -p "test_x11_e2e.py" -v 2>&1 | tee -a x11.log
 
       - name: CLI smoke test
         run: |

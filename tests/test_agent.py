@@ -241,5 +241,48 @@ class TestEdgeAtJoin(unittest.TestCase):
             host.stop()
 
 
+class WarpReportingBackend(FakeBackend):
+    """Like the real X11 poller: moving the cursor shows up as motion."""
+
+    def warp(self, x, y):
+        old = getattr(self, "_pos", (0, 0))
+        super().warp(x, y)
+        self._pos = (x, y)
+        if getattr(self, "_cb", None):
+            self.feed(E.move(x / 1919, y / 1079), x, y, x - old[0], y - old[1])
+
+
+class TestParkWarpIsNotMotion(unittest.TestCase):
+    def test_crossing_does_not_bounce_back(self):
+        """Regression: the park warp after crossing used to send the pointer
+        straight home (seen on the released Linux build)."""
+        tmp = tempfile.mkdtemp(prefix="edgeflow-test-")
+        be = WarpReportingBackend(1920, 1080)
+        host = Agent(PeerInfo("h1", "desk", "linux", 1920, 1080), be, "482-913",
+                     port=0, cert_dir=tmp)
+        host._start_clip_watch = lambda broadcast: None
+        host._start_beacon = lambda port: None
+        port = host.start_host(Layout(1920, 1080, cooldown=0.0))
+        be._cb = host._on_local
+        tab = Agent(PeerInfo("t1", "tab", "android", 2136, 3200, "left"),
+                    FakeBackend(2136, 3200), "482-913", port=0, cert_dir=tmp)
+        tab._start_clip_watch = lambda broadcast: None
+        try:
+            tab.join("127.0.0.1", port=port)
+            self.assertTrue(wait_for(lambda: "left" in host.layout.devices()))
+            be._pos = (0, 540)
+            be.feed(E.move(0.0, 0.5), 0, 540, -5, 0)
+            self.assertTrue(wait_for(lambda: host.remote is not None))
+            time.sleep(0.2)
+            self.assertIsNotNone(host.remote, "pointer bounced back right after crossing")
+            # a real small move left keeps it on the tablet
+            be.feed(E.move(0.49, 0.5), 950, 540, -10, 0)
+            time.sleep(0.1)
+            self.assertIsNotNone(host.remote)
+        finally:
+            tab.stop()
+            host.stop()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

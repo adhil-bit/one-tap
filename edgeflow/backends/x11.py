@@ -74,6 +74,12 @@ class _XEvent(ctypes.Union):
                 ("pad", c_long * 24)]
 
 KeyPress, KeyRelease = 2, 3
+ShiftMask, LockMask, ControlMask, Mod1Mask, Mod2Mask = 1, 2, 4, 8, 16
+# Ctrl+Alt+<key> shortcuts the agent understands. X only reports keys to the
+# client that has the keyboard, so while the pointer is on this PC we register
+# passive grabs for exactly these combos (Windows/macOS hooks see all keys).
+HOTKEYS = tuple(f"KEY_{n}" for n in range(1, 10)) + (
+    "KEY_D", "KEY_S", "KEY_V", "KEY_H", "KEY_BACKSPACE")
 KeyPressMask, KeyReleaseMask = 1, 2
 ButtonPressMask, ButtonReleaseMask = 4, 8
 PointerMotionMask = 64
@@ -135,6 +141,7 @@ class X11Backend(InputBackend):
         self._grab_stop = threading.Event()
         self._grab_thread: threading.Thread | None = None
         self._input_grabbed = False
+        self._poll_last = (0, 0)
         self._clip = None  # lazy ClipboardX11
 
     # -- bindings ---------------------------------------------------------
@@ -217,6 +224,10 @@ class X11Backend(InputBackend):
 
     # -- injection --------------------------------------------------------
     def warp(self, x: int, y: int) -> None:
+        # A warp is not the user moving the mouse: make the poller start from
+        # here, or it reports the jump as a huge movement (that bounced the
+        # pointer straight back home right after crossing to a device).
+        self._poll_last = (int(x), int(y))
         self.xtst.XTestFakeMotionEvent(self.dpy, 0, int(x), int(y), 0)
         self._flush()
 
@@ -271,17 +282,76 @@ class X11Backend(InputBackend):
         t = threading.Thread(target=self._poll_pointer, name="ef-x11-ptr", daemon=True)
         t.start()
         self._threads.append(t)
+        t = threading.Thread(target=self._hotkey_loop, name="ef-x11-hotkeys", daemon=True)
+        t.start()
+        self._threads.append(t)
         self.capabilities = (CAP_MOUSE, CAP_KEYS)
 
+    def _hotkey_loop(self) -> None:
+        """Deliver Ctrl+Alt shortcuts while the pointer is on this PC. Uses its
+        own X connection so it never races the input-grab loop."""
+        x = self.xlib
+        x.XGrabKey.argtypes = [c_void_p, c_int, c_uint, c_ulong, c_bool, c_int, c_int]
+        x.XUngrabKey.argtypes = [c_void_p, c_int, c_uint, c_ulong]
+        dpy = x.XOpenDisplay(None)
+        if not dpy:
+            return
+        root = x.XDefaultRootWindow(dpy)
+        codes: dict[int, str] = {}
+        base = ControlMask | Mod1Mask
+        extras = (0, LockMask, Mod2Mask, LockMask | Mod2Mask)   # Caps/NumLock on
+        try:
+            for name in HOTKEYS:
+                kc = self._keycode(name)
+                if not kc:
+                    continue
+                codes[kc] = name
+                for extra in extras:
+                    x.XGrabKey(dpy, kc, base | extra, root, False,
+                               self.GrabModeAsync, self.GrabModeAsync)
+            x.XSync(dpy, False)
+            ev = _XEvent()
+            while not self._stop.is_set():
+                if not x.XPending(dpy):
+                    time.sleep(0.01)
+                    continue
+                x.XNextEvent(dpy, ctypes.byref(ev))
+                if ev.type != KeyPress or ev.key.keycode not in codes:
+                    continue
+                cb = self._cb
+                if cb is None or self._input_grabbed:
+                    continue      # on a peer: the input loop already sees keys
+                name = codes[ev.key.keycode]
+                pos = self.pointer()
+                for k, down in (("KEY_LEFTCTRL", True), ("KEY_LEFTALT", True),
+                                (name, True), (name, False),
+                                ("KEY_LEFTALT", False), ("KEY_LEFTCTRL", False)):
+                    cb(E.key(k, down), pos[0], pos[1], 0, 0)
+        except OSError:
+            pass
+        finally:
+            try:
+                for kc in codes:
+                    for extra in extras:
+                        x.XUngrabKey(dpy, kc, base | extra, root)
+                x.XCloseDisplay(dpy)
+            except OSError:
+                pass
+
     def _poll_pointer(self) -> None:
-        last = self.pointer()
+        self._poll_last = self.pointer()
         while not self._stop.is_set():
             time.sleep(0.005)
+            if self._input_grabbed:
+                # on a device: the grab loop reports motion; keep in sync
+                self._poll_last = self.pointer()
+                continue
             x, y = self.pointer()
+            last = self._poll_last
             if (x, y) == last:
                 continue
             dx, dy = x - last[0], y - last[1]
-            last = (x, y)
+            self._poll_last = (x, y)
             if self._cb:
                 self._cb(E.move(x / max(self._w - 1, 1), y / max(self._h - 1, 1)),
                          x, y, dx, dy)
@@ -316,7 +386,7 @@ class X11Backend(InputBackend):
         if rc != 0:  # 0 ok, 1 already grabbed, 2 invalid time, 3 not viewable
             return False
         self._grabbing = True
-        self._grab_stop.clear()
+        self._grab_stop = threading.Event()   # one per grab: old loops stay stopped
         self._grab_thread = threading.Thread(target=self._key_loop, name="ef-x11-keys",
                                              daemon=True)
         self._grab_thread.start()
@@ -326,7 +396,10 @@ class X11Backend(InputBackend):
         if not self._grabbing:
             return
         self._grab_stop.set()
-        if self._grab_thread:
+        # Coming home is often triggered from inside the grab loop itself
+        # (pushing back across the edge, Ctrl+Alt+Backspace): never join the
+        # current thread - that raised and left mouse and keyboard grabbed.
+        if self._grab_thread and self._grab_thread is not threading.current_thread():
             self._grab_thread.join(timeout=0.5)
         self.release_all_keys()
         x = self.xlib
@@ -362,7 +435,7 @@ class X11Backend(InputBackend):
         x.XSync(self.dpy, False)
         self._input_grabbed = True
         self._grabbing = krc == 0
-        self._grab_stop.clear()
+        self._grab_stop = threading.Event()   # one per grab: old loops stay stopped
         self._grab_thread = threading.Thread(target=self._input_loop,
                                              name="ef-x11-input", daemon=True)
         self._grab_thread.start()
@@ -373,7 +446,10 @@ class X11Backend(InputBackend):
             self.release_keys()
             return
         self._grab_stop.set()
-        if self._grab_thread:
+        # Coming home is often triggered from inside the grab loop itself
+        # (pushing back across the edge, Ctrl+Alt+Backspace): never join the
+        # current thread - that raised and left mouse and keyboard grabbed.
+        if self._grab_thread and self._grab_thread is not threading.current_thread():
             self._grab_thread.join(timeout=0.5)
         self.release_all_keys()
         x = self.xlib
@@ -390,11 +466,12 @@ class X11Backend(InputBackend):
 
     def _input_loop(self) -> None:
         ev = _XEvent()
+        stop = self._grab_stop
         w, h = self._w, self._h
         cx, cy = w // 2, h // 2
         margin_x, margin_y = max(w // 6, 80), max(h // 6, 80)
         last = self.pointer()
-        while not self._grab_stop.is_set():
+        while not stop.is_set():
             try:
                 if not self.xlib.XPending(self.dpy):
                     time.sleep(0.002)
@@ -437,7 +514,8 @@ class X11Backend(InputBackend):
 
     def _key_loop(self) -> None:
         ev = _XEvent()
-        while not self._grab_stop.is_set():
+        stop = self._grab_stop
+        while not stop.is_set():
             try:
                 if not self.xlib.XPending(self.dpy):
                     time.sleep(0.004)

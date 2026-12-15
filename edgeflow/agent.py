@@ -109,6 +109,7 @@ class Agent:
         self.last_code = ""
         self.notifications: list[dict] = []
         self._join_order: list[str] = []  # peer ids, for Ctrl+Alt+1..9
+        self._park_jump: tuple[int, int, int, int] | None = None
 
     # ---------------------------------------------------------------- host
     def start_host(self, layout: Layout) -> int:
@@ -321,6 +322,14 @@ class Agent:
             return
         # pointer currently lives on a peer
         if ev.kind == E.MOVE:
+            jump = self._park_jump
+            if jump is not None:
+                self._park_jump = None
+                # The park warp itself, reported as motion by a backend: not
+                # the user. (It used to bounce the pointer straight home.)
+                px, py, jx, jy = jump
+                if (x, y) == (px, py) and abs(dx - jx) <= 2 and abs(dy - jy) <= 2:
+                    return
             self._remote_motion(dx, dy)
             return
         self.remote.send(P.INPUT, ev.to_dict())
@@ -334,6 +343,9 @@ class Agent:
         self.rpos = [float(crossing.entry_pos[0]), float(crossing.entry_pos[1])]
         self.park = (x, y)
         w, h = self.backend.screen_size()
+        # set first (see _on_local): park point + the exact jump a backend
+        # would report for this warp
+        self._park_jump = (w // 2, h // 2, w // 2 - x, h // 2 - y)
         self.backend.warp(w // 2, h // 2)          # park so deltas keep flowing
         self.backend.grab_input(self._on_local)
         conn.send(CTRL, {"action": "enter", "x": crossing.entry_pos[0],
