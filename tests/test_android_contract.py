@@ -35,6 +35,13 @@ class TestAndroidContract(unittest.TestCase):
         self.assertIn("AudioReceiver(47822)", kotlin("LinkService.kt"))
         self.assertIn("47821", kotlin("LinkService.kt"))
 
+    def test_audio_player_survives_packet_loss(self):
+        """A lost UDP packet must not stall playback forever (it did: 13/500
+        packets played at 1% loss)."""
+        src = kotlin("AudioReceiver.kt")
+        self.assertIn("!pending.containsKey(nextSeq)", src)
+        self.assertIn("nextSeq - 50", src)          # follows a restarted sender
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
