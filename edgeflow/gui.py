@@ -249,8 +249,8 @@ def run() -> int:
         root = tk.Tk()
     root.title("edgeflow")
     root.configure(background=BG)
-    root.minsize(860, 600)
-    root.geometry("900x640")
+    root.minsize(560, 460)
+    root.geometry("940x680")
 
     fam = _pick_family(root)
     F = {
@@ -262,6 +262,25 @@ def run() -> int:
         "btn": (fam, 10, "bold"),
         "mono": (fam, 9),
     }
+    import tkinter.font as tkfont
+    FONTS = {k: tkfont.Font(root, font=v) for k, v in F.items()}
+
+    def tw(key: str, text: str) -> int:
+        """Real pixel width of text in this system's font (Ubuntu, Segoe...)."""
+        return FONTS[key].measure(text)
+
+    def lh(key: str) -> int:
+        return FONTS[key].metrics("linespace")
+
+    wrapped: list = []
+
+    def autowrap(lab, pad: int = 40):     # 40 = card padding left + right + slack
+        """Re-wrap a label to its container's width whenever the window resizes."""
+        wrapped.append((lab, pad))
+        lab.master.bind("<Configure>", lambda e: [
+            l.configure(wraplength=max(120, e.width - p_))
+            for l, p_ in wrapped if l.master is e.widget and l.winfo_exists()], add="+")
+        return lab
 
     # ---- small widget kit ----------------------------------------------------
     class Pill(tk.Canvas):
@@ -271,7 +290,8 @@ def run() -> int:
                      height=36, bg=CARD):
             self.kind, self.text_, self.command = kind, text, command
             self.enabled, self.hover = True, False
-            w = width or max(96, 22 + 8 * len(text))
+            w = max(width or 96, tw("btn", text) + 36)
+            height = max(height, lh("btn") + 16)
             super().__init__(parent, width=w, height=height, background=bg,
                              highlightthickness=0, cursor="hand2")
             self.w, self.h = w, height
@@ -312,8 +332,8 @@ def run() -> int:
         def config_(self, text=None, kind=None, enabled=None):
             if text is not None:
                 self.text_ = text
-                need = max(self.w, 22 + 8 * len(text))
-                if need > int(self["width"]):
+                need = max(self.w, tw("btn", text) + 36)
+                if need != int(self["width"]):
                     self.configure(width=need)
             if kind is not None:
                 self.kind = kind
@@ -365,55 +385,104 @@ def run() -> int:
     title_box = tk.Frame(header, background=CARD)
     title_box.pack(side="left", padx=(12, 0))
     label(title_box, "edgeflow", "title").pack(anchor="w")
-    label(title_box, "One mouse and keyboard for all your screens", "small",
-          MUTED).pack(anchor="w")
+    title_sub = label(title_box, "One mouse and keyboard for all your screens", "small",
+                      MUTED)
+    title_sub.pack(anchor="w")
 
     main_btn = Pill(header, "Start sharing", width=150, height=40)
     main_btn.pack(side="right")
-    status = tk.Canvas(header, width=150, height=28, background=CARD,
+    SH = lh("small") + 12
+    status = tk.Canvas(header, width=150, height=SH, background=CARD,
                        highlightthickness=0)
     status.pack(side="right", padx=(0, 14))
 
     def draw_status(text: str, on: bool) -> None:
         status.delete("all")
-        w = 24 + 7 * len(text)
+        w = tw("small", text) + 40
         status.configure(width=w)
-        _round_rect(status, 1, 1, w - 1, 27, 13, fill=GOOD_SOFT if on else OFF_SOFT,
+        _round_rect(status, 1, 1, w - 1, SH - 1, SH // 2,
+                    fill=GOOD_SOFT if on else OFF_SOFT,
                     outline=GOOD_SOFT if on else OFF_SOFT)
-        status.create_oval(10, 10, 18, 18, fill=GOOD if on else "#9AA1B0", width=0)
-        status.create_text(24, 14, text=text, anchor="w", font=F["small"],
+        m = SH // 2
+        status.create_oval(12, m - 4, 20, m + 4, fill=GOOD if on else "#9AA1B0", width=0)
+        status.create_text(27, m, text=text, anchor="w", font=F["small"],
                            fill=GOOD if on else MUTED)
 
     # ---- mode switch -------------------------------------------------------------
     body = tk.Frame(root, background=BG, padx=22, pady=16)
     body.pack(fill="both", expand=True)
 
-    seg = tk.Canvas(body, width=456, height=38, background=BG, highlightthickness=0)
-    seg.pack(anchor="w")
     mode = {"view": "share"}
     SEGMENTS = (("share", "Share this PC"), ("join", "Use another PC"),
                 ("settings", "Settings"))
+    SEGW = max(tw("btn", t) for _k, t in SEGMENTS) + 40
+    SEGH = lh("btn") + 22
+    seg = tk.Canvas(body, width=SEGW * 3 + 8, height=SEGH, background=BG,
+                    highlightthickness=0)
+    seg.pack(anchor="w")
 
     def draw_seg() -> None:
         seg.delete("all")
-        _round_rect(seg, 1, 1, 455, 37, 18, fill="#E6E9F1", outline="#E6E9F1")
+        W = SEGW * 3 + 8
+        _round_rect(seg, 1, 1, W - 1, SEGH - 1, SEGH // 2, fill="#E6E9F1",
+                    outline="#E6E9F1")
         for i, (key, text) in enumerate(SEGMENTS):
-            x1 = 4 + i * 150
+            x1 = 4 + i * SEGW
             if mode["view"] == key:
-                _round_rect(seg, x1, 4, x1 + 148, 34, 15, fill=CARD, outline=LINE)
-            seg.create_text(x1 + 74, 19, text=text, font=F["btn"],
+                _round_rect(seg, x1, 4, x1 + SEGW - 2, SEGH - 4, (SEGH - 8) // 2,
+                            fill=CARD, outline=LINE)
+            seg.create_text(x1 + SEGW / 2, SEGH / 2, text=text, font=F["btn"],
                             fill=TEXT if mode["view"] == key else MUTED)
 
     def on_seg(e) -> None:
-        mode["view"] = SEGMENTS[min(2, max(0, int((e.x - 4) // 150)))][0]
+        mode["view"] = SEGMENTS[min(2, max(0, int((e.x - 4) // SEGW)))][0]
         draw_seg()
         show_view()
 
     seg.bind("<Button-1>", on_seg)
     seg.configure(cursor="hand2")
 
-    views = tk.Frame(body, background=BG)
-    views.pack(fill="both", expand=True, pady=(14, 0))
+    # Views scroll when the window is short, and stack into one column when narrow.
+    scroll_box = tk.Frame(body, background=BG)
+    scroll_box.pack(fill="both", expand=True, pady=(14, 0))
+    scroller = tk.Canvas(scroll_box, background=BG, highlightthickness=0)
+    vbar = tk.Scrollbar(scroll_box, orient="vertical", command=scroller.yview, width=10,
+                        relief="flat", borderwidth=0, troughcolor=BG, background=LINE,
+                        activebackground="#C9CED9", elementborderwidth=0)
+    scroller.configure(yscrollcommand=vbar.set)
+    scroller.pack(side="left", fill="both", expand=True)
+    views = tk.Frame(scroller, background=BG)
+    views_id = scroller.create_window(0, 0, window=views, anchor="nw")
+    layout_state = {"narrow": None}
+
+    def fit_views(_e=None) -> None:
+        cw, ch = scroller.winfo_width(), scroller.winfo_height()
+        need = views.winfo_reqheight()
+        scroller.itemconfigure(views_id, width=cw, height=max(ch, need))
+        scroller.configure(scrollregion=(0, 0, cw, max(ch, need)))
+        if need > ch + 2:
+            if not vbar.winfo_ismapped():
+                vbar.pack(side="right", fill="y")
+        elif vbar.winfo_ismapped():
+            vbar.pack_forget()
+            scroller.yview_moveto(0)
+        narrow = cw < 780
+        if narrow != layout_state["narrow"]:
+            layout_state["narrow"] = narrow
+            relayout(narrow)
+
+    scroller.bind("<Configure>", fit_views)
+    views.bind("<Configure>", lambda e: root.after_idle(fit_views))
+
+    def on_wheel(e) -> None:
+        if not vbar.winfo_ismapped():
+            return
+        step = -1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1
+        scroller.yview_scroll(step * 3, "units")
+
+    root.bind_all("<MouseWheel>", on_wheel, add="+")
+    root.bind_all("<Button-4>", on_wheel, add="+")
+    root.bind_all("<Button-5>", on_wheel, add="+")
 
     # =============================================================== share view
     share = tk.Frame(views, background=BG)
@@ -424,9 +493,9 @@ def run() -> int:
     c_out, conn = card(share)
     c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
     label(conn, "Connect a phone or tablet", "h2").pack(anchor="w")
-    label(conn, "Open edgeflow on the device. Tap this PC in its list, or scan the "
-                "code, or type the address and code below.", "small", MUTED,
-          wraplength=330).pack(anchor="w", pady=(4, 12))
+    autowrap(label(conn, "Open edgeflow on the device. Tap this PC in its list, or scan "
+                         "the code, or type the address and code below.", "small", MUTED)
+             ).pack(anchor="w", fill="x", pady=(4, 12))
 
     conn_row = tk.Frame(conn, background=CARD)
     conn_row.pack(fill="x")
@@ -479,12 +548,8 @@ def run() -> int:
     draw_qr()
 
     tk.Frame(conn, background=LINE, height=1).pack(fill="x", pady=(16, 10))
-    tip = tk.Frame(conn, background=CARD)
-    tip.pack(fill="x")
-    label(tip, "Mouse stuck on another screen?", "small", MUTED).pack(side="left")
-    label(tip, " Ctrl + Alt + Backspace ", "small", TEXT, "#EEF0F5").pack(
-        side="left", padx=(6, 0))
-    label(tip, "brings it back", "small", MUTED).pack(side="left", padx=(6, 0))
+    autowrap(label(conn, "Mouse stuck on another screen? Press Ctrl + Alt + Backspace "
+                         "to bring it back.", "small", MUTED)).pack(anchor="w", fill="x")
 
     d_out, devbox = card(share)
     d_out.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
@@ -628,9 +693,9 @@ def run() -> int:
     q_left.pack(side="left", fill="x", expand=True)
     drop_title = label(q_left, "Send files to a device", "h2")
     drop_title.pack(anchor="w")
-    label(q_left, ("Drop files on this card" if DND_FILES else "Choose files") +
-          " - they land in the device's Downloads/edgeflow folder.", "small",
-          MUTED).pack(anchor="w", pady=(2, 0))
+    autowrap(label(q_left, ("Drop files on this card" if DND_FILES else "Choose files") +
+                   " - they land in the device's Downloads/edgeflow folder.", "small",
+                   MUTED)).pack(anchor="w", fill="x", pady=(2, 0))
     q_links = tk.Frame(q_left, background=CARD)
     q_links.pack(anchor="w", pady=(6, 0))
     link(q_links, "Open received files",
@@ -655,8 +720,8 @@ def run() -> int:
     right.grid(row=0, column=1, sticky="nsew")
 
     label(left, "Let another PC control this one", "h2").pack(anchor="w")
-    label(left, "Start sharing on the other PC, then pick it below or type what "
-                "its window shows.", "small", MUTED, wraplength=330).pack(anchor="w",
+    autowrap(label(left, "Start sharing on the other PC, then pick it below or type what "
+                         "its window shows.", "small", MUTED)).pack(anchor="w", fill="x",
                                                                       pady=(4, 14))
     label(left, "ADDRESS", "small", MUTED).pack(anchor="w")
     host_var = tk.StringVar(value=cfg.get("last_host", ""))
@@ -742,26 +807,35 @@ def run() -> int:
         if session.agent is not None:
             session.agent.shortcuts[key] = val
 
-    for key, combo, desc in SC_ROWS:
-        row = tk.Frame(sc_card, background=CARD)
-        row.pack(fill="x", pady=5)
-        label(row, f" {combo} ", "small", TEXT, "#EEF0F5", width=10,
-              anchor="center").pack(side="left")
-        label(row, desc, "small", TEXT).pack(side="left", padx=(10, 0))
-        Switch(row, bool(sc_cfg.get(key, True)),
-               lambda v, k=key: set_shortcut(k, v)).pack(side="right")
-    label(sc_card, "Keys typed while the mouse is on a phone also control it: "
-                   "Alt+Up/Down volume, Alt+Shift+Up/Down brightness, Alt+Tab recent "
-                   "apps, PrintScreen screenshot, Esc back, Ctrl+A/C/X/V/Z editing. "
-                   "Hold the right button and draw for gestures.",
-          "small", MUTED, wraplength=360).pack(anchor="w", pady=(12, 0))
+    KEYW = max(tw("small", c) for _k, c, _d in SC_ROWS) + 18
+    sc_rows = tk.Frame(sc_card, background=CARD)
+    sc_rows.pack(fill="x")
+    sc_rows.columnconfigure(1, weight=1)
+    for i, (key, combo, desc) in enumerate(SC_ROWS):
+        # key | description (wraps) | switch - the switch can never be pushed out
+        tk.Label(sc_rows, text=combo, font=F["small"], foreground=TEXT,
+                 background="#EEF0F5", padx=6, pady=2).grid(
+            row=i, column=0, sticky="w", pady=5, ipadx=max(0, (KEYW - tw("small", combo)) // 2 - 6))
+        d = label(sc_rows, desc, "small", TEXT)
+        d.grid(row=i, column=1, sticky="ew", padx=(10, 10))
+        wrapped.append((d, KEYW + 80))
+        Switch(sc_rows, bool(sc_cfg.get(key, True)),
+               lambda v, k=key: set_shortcut(k, v)).grid(row=i, column=2, sticky="e")
+    sc_rows.bind("<Configure>", lambda e: [
+        l.configure(wraplength=max(100, e.width - p_))
+        for l, p_ in wrapped if l.master is sc_rows], add="+")
+    autowrap(label(sc_card, "Keys typed while the mouse is on a phone also control it: "
+                            "Alt+Up/Down volume, Alt+Shift+Up/Down brightness, Alt+Tab "
+                            "recent apps, PrintScreen screenshot, Esc back, Ctrl+A/C/X/V "
+                            "editing. Hold the right button and draw for gestures.",
+                   "small", MUTED)).pack(anchor="w", fill="x", pady=(12, 0))
 
     f_out, fc = card(settings)
     f_out.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
     label(fc, "Received files", "h2").pack(anchor="w")
     files_var = tk.StringVar(value=cfg.get("files_dir") or
                              os.path.expanduser("~/Downloads/edgeflow"))
-    label(fc, textvariable=files_var, font="small", fg=MUTED, wraplength=320).pack(
+    autowrap(label(fc, textvariable=files_var, font="small", fg=MUTED)).pack(
         anchor="w", pady=(4, 8))
 
     def change_folder() -> None:
@@ -887,6 +961,36 @@ def run() -> int:
     session.on_notify = lambda name, info: results.put(("notify", (name, info)))
     session.on_file = lambda path: results.put(("file", path))
     session.on_shortcut = lambda name: results.put(("shortcut", name))
+
+    # ---- one column on narrow windows ------------------------------------------------
+    def relayout(narrow: bool) -> None:
+        for w in (c_out, d_out, q_out, s_out, f_out, g_out, left, right):
+            w.grid_forget()
+        if narrow:
+            c_out.grid(row=0, column=0, columnspan=2, sticky="nsew")
+            d_out.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
+            q_out.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+            s_out.grid(row=0, column=0, columnspan=2, sticky="nsew")
+            f_out.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
+            g_out.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
+            left.grid(row=0, column=0, columnspan=2, sticky="nsew")
+            right.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(20, 0))
+            share.rowconfigure(0, weight=0)
+            settings.rowconfigure(0, weight=0)
+        else:
+            c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+            d_out.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+            q_out.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+            s_out.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(0, 8))
+            f_out.grid(row=0, column=1, sticky="new", padx=(8, 0))
+            g_out.grid(row=1, column=1, sticky="new", padx=(8, 0), pady=(16, 0))
+            left.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
+            right.grid(row=0, column=1, sticky="nsew")
+            share.rowconfigure(0, weight=1)
+            settings.rowconfigure(0, weight=1)
+        title_sub.pack_forget()
+        if not narrow:
+            title_sub.pack(anchor="w")
 
     # ---- activity --------------------------------------------------------------------
     foot = tk.Frame(body, background=BG)
