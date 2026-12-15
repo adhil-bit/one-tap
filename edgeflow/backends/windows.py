@@ -7,6 +7,7 @@ LLMHF_INJECTED / LLKHF_INJECTED and are ignored, which stops feedback loops.
 from __future__ import annotations
 
 import ctypes
+import os
 import threading
 import time
 from ctypes import wintypes
@@ -35,6 +36,9 @@ MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP = 0x0008, 0x0010
 MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP = 0x0020, 0x0040
 MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL = 0x0800, 0x1000
 LLMHF_INJECTED, LLKHF_INJECTED = 0x00000001, 0x00000010
+# CI only: the end-to-end test drives a Windows runner with SendInput, which is
+# flagged as injected. Never set in normal use.
+ACCEPT_INJECTED = os.environ.get("EDGEFLOW_TEST_ACCEPT_INJECTED") == "1"
 
 # evdev key name -> (virtual-key code, scan code)
 VK = {
@@ -198,7 +202,7 @@ class WindowsBackend(InputBackend):
         def mouse_proc(n_code, w_param, l_param):
             if n_code >= 0 and self._cb:
                 info = ctypes.cast(l_param, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-                if not (info.flags & LLMHF_INJECTED):
+                if ACCEPT_INJECTED or not (info.flags & LLMHF_INJECTED):
                     msg = w_param & 0xFFFF
                     x, y = info.pt.x, info.pt.y
                     if self._swallow and msg == WM_MOUSEMOVE:
@@ -232,7 +236,7 @@ class WindowsBackend(InputBackend):
         def key_proc(n_code, w_param, l_param):
             if n_code >= 0 and self._cb:
                 info = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                if not (info.flags & LLKHF_INJECTED):
+                if ACCEPT_INJECTED or not (info.flags & LLKHF_INJECTED):
                     msg = w_param & 0xFFFF
                     if msg in (WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP):
                         name = VK_TO_KEY.get(info.vkCode)
