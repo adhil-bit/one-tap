@@ -151,6 +151,7 @@ class Session:
         agent.on_shortcut = self.on_shortcut
         agent.on_notify = self.on_notify
         agent.on_file = self.on_file
+        agent.screen_mode = cfg.get("screen_access", "control")
         try:
             agent.start_host(layout)
         except BaseException:
@@ -171,6 +172,23 @@ class Session:
             self.agent.enable_audio()
         elif not on:
             self.agent.disable_audio()
+
+    def set_screen_mode(self, mode: str) -> None:
+        """Remote screen: control | view | off."""
+        if self.agent is not None and self.mode == "host":
+            self.agent.set_screen_mode(mode)
+
+    def screen_viewers(self) -> list[dict]:
+        if self.agent is None or self.mode != "host":
+            return []
+        try:
+            return self.agent.screen_viewers()
+        except Exception:
+            return []
+
+    def stop_screens(self) -> None:
+        if self.agent is not None and self.mode == "host":
+            self.agent.stop_screens()
 
     def start_join(self, cfg: dict, host: str, code: str) -> None:
         from .agent import Agent
@@ -592,6 +610,34 @@ def run() -> int:
             mtitle.configure(text=f"Allow {macperm.missing_text(st)} for edgeflow")
             root.after(2000, recheck)
         root.after(100, recheck)
+
+    # remote screen: always visible while someone sees this screen
+    RED, RED_SOFT, RED_LINE = "#B91C1C", "#FDECEC", "#F5C2C2"
+    sbanner = tk.Frame(body, background=RED_SOFT, padx=16, pady=10,
+                       highlightthickness=1, highlightbackground=RED_LINE)
+    sb_text = label(sbanner, "", "btn", RED, RED_SOFT)
+    sb_text.pack(side="left", fill="x", expand=True, anchor="w")
+    sb_stop = Pill(sbanner, "Stop", lambda: threading.Thread(
+        target=session.stop_screens, daemon=True).start(), kind="danger", height=32,
+        width=90, bg=RED_SOFT)
+    sb_stop.pack(side="right")
+    sb_state = {"key": None}
+
+    def render_screen_banner() -> None:
+        viewers = session.screen_viewers()
+        key = repr([(v["viewer"], v["mode"]) for v in viewers])
+        if key == sb_state["key"]:
+            return
+        sb_state["key"] = key
+        if not viewers:
+            sbanner.pack_forget()
+            return
+        names = ", ".join(v["viewer"] for v in viewers)
+        verb = "controlling" if any(v["mode"] == "control" for v in viewers) else "viewing"
+        sb_text.configure(text=f"●  {names} {'is' if len(viewers) == 1 else 'are'} "
+                               f"{verb} this screen")
+        sbanner.pack(fill="x", pady=(12, 0), before=scroll_box)
+
     c_out, conn = card(share)
     c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
     label(conn, "Connect a phone or tablet", "h2").pack(anchor="w")
@@ -979,6 +1025,33 @@ def run() -> int:
     pref_row(gc, "share_audio", "Speaker sync: play this PC's sound on devices", True,
              lambda v: threading.Thread(target=session.set_audio, args=(v,),
                                         daemon=True).start())
+
+    # remote screen access: Allow control / View only / Off
+    srow = tk.Frame(gc, background=CARD)
+    srow.pack(fill="x", pady=(10, 0))
+    autowrap(label(srow, "Remote screen: phones and tablets can see this PC's screen",
+                   "small")).pack(anchor="w", fill="x")
+    seg_row = tk.Frame(srow, background=CARD)
+    seg_row.pack(anchor="w", pady=(6, 0))
+    screen_choice = {"v": cfg.get("screen_access", "control")}
+    screen_pills: dict = {}
+
+    def pick_screen(choice: str) -> None:
+        screen_choice["v"] = choice
+        cfg["screen_access"] = choice
+        config.save(cfg)
+        for m, pill in screen_pills.items():
+            pill.config_(kind="primary" if m == choice else "ghost")
+        threading.Thread(target=session.set_screen_mode, args=(choice,),
+                         daemon=True).start()
+
+    for s_mode, s_text in (("control", "Allow control"), ("view", "View only"),
+                           ("off", "Off")):
+        s_pill = Pill(seg_row, s_text, lambda m=s_mode: pick_screen(m),
+                      kind="primary" if screen_choice["v"] == s_mode else "ghost",
+                      height=30)
+        s_pill.pack(side="left", padx=(0, 6))
+        screen_pills[s_mode] = s_pill
     settings.rowconfigure(0, weight=1)
 
     # ---- toasts (phone notifications, received screenshots) ------------------
@@ -1310,6 +1383,7 @@ def run() -> int:
         except queue.Empty:
             pass
         render_devices()
+        render_screen_banner()
         root.after(400, tick)
 
     def on_close() -> None:

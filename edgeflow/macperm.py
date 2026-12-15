@@ -2,6 +2,7 @@
 
 * Accessibility     - post (inject) mouse/keyboard events
 * Input Monitoring  - read the mouse/keyboard with an event tap
+* Screen Recording  - only for remote screen (asked when a device opens it)
 
 Without them macOS silently drops the events and nothing crosses. Safe to
 import on any OS: everything returns None/False off macOS.
@@ -16,6 +17,7 @@ PANES = {
     "accessibility":
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
     "input": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+    "screen": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
 }
 
 
@@ -76,6 +78,25 @@ def request() -> None:
             pass
     except (OSError, ValueError):
         pass
+
+
+def screen_capture_allowed(ask: bool = False) -> bool | None:
+    """Screen Recording permission (macOS 10.15+), None off macOS.
+
+    With ask=True macOS shows its prompt (once per app) when it's missing."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        _ax, _cf, cg = _libs()
+        cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        if cg.CGPreflightScreenCaptureAccess():
+            return True
+        if ask:
+            cg.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
+            return bool(cg.CGRequestScreenCaptureAccess())
+        return False
+    except (OSError, AttributeError):
+        return True        # older macOS: no such permission
 
 
 def open_settings(which: str = "accessibility") -> None:

@@ -43,6 +43,16 @@
             </intent-filter>
         </activity>
 
+        <!-- remote screen: see and control the PC (keeps the link on rotation
+             and keyboard changes) -->
+        <activity
+            android:name=".RemoteScreenActivity"
+            android:exported="false"
+            android:label="PC screen"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
         <activity
             android:name=".ScanActivity"
             android:exported="false"

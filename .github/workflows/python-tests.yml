@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb xauth libx11-6 libxtst6 libgl1
-          python3 -m pip install --quiet cryptography
+          python3 -m pip install --quiet cryptography pillow
           python3 -c "import cryptography; print('cryptography', cryptography.__version__)"
           python3 -c "import ctypes.util as u; print('libX11', u.find_library('X11'), 'libXtst', u.find_library('Xtst'))"
           command -v Xvfb xvfb-run xauth || true
@@ -48,6 +48,8 @@ jobs:
             python3 -X faulthandler -m unittest discover -s tests -p "test_x11.py" -v 2>&1 | tee x11.log
           xvfb-run -a --server-args="-screen 0 1920x1080x24" \
             python3 -X faulthandler -m unittest discover -s tests -p "test_x11_e2e.py" -v 2>&1 | tee -a x11.log
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            python3 -X faulthandler -m unittest discover -s tests -p "test_screen.py" -v 2>&1 | tee -a x11.log
 
       - name: CLI smoke test
         run: |

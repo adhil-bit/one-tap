@@ -208,6 +208,14 @@ class MainActivity : Activity() {
         send.addView(srow, ui.lp(top = 12))
         page.addView(send, ui.lp(top = 14))
 
+        // ---- remote screen
+        val rs = ui.card()
+        rs.addView(ui.title("Your PC's screen"))
+        rs.addView(ui.caption("See your PC's screen here and control it with touch, " +
+            "like AnyDesk. Works on the same Wi-Fi."), ui.lp(top = 2))
+        rs.addView(ui.button("Open PC screen") { openScreen() }, ui.lp(top = 12))
+        page.addView(rs, ui.lp(top = 14))
+
         // ---- shortcuts help
         val keys = ui.card()
         keys.addView(ui.title("Keyboard shortcuts"))
@@ -473,6 +481,14 @@ class MainActivity : Activity() {
         val code = prefs.getString("code", "") ?: ""
         if (host.isNotEmpty() && code.isNotEmpty()) connect(host, code)
         else note("Pick your PC first")
+    }
+
+    private fun openScreen() {
+        if (prefs.getString("host", "").isNullOrEmpty() || prefs.getString("code", "").isNullOrEmpty()) {
+            note("Connect to your PC first (pick it above or scan its QR code).")
+            return
+        }
+        RemoteScreenActivity.open(this)
     }
 
     private fun scan() {

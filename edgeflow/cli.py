@@ -45,6 +45,7 @@ def cmd_host(args, cfg) -> int:
     code = args.code or cfg["code"]
     agent = Agent(me, backend, code, port=args.port, use_tls=not args.no_tls,
                   preferred_edges=cfg.get("edges", {}))
+    agent.screen_mode = args.screen or cfg.get("screen_access", "control")
     try:
         agent.start_host(layout)
     except OSError as exc:
@@ -208,6 +209,9 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--backend", default="auto")
     h.add_argument("--no-tls", action="store_true")
     h.add_argument("--cooldown", type=float, default=0.35)
+    h.add_argument("--screen", choices=("control", "view", "off"), default=None,
+                   help="remote screen: phones/tablets may control (default), "
+                        "only view, or not see this screen")
     h.add_argument("--audio", action="store_true",
                    help="also share this machine's speaker output with peers")
     h.add_argument("--audio-device", default=None,

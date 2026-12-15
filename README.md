@@ -114,6 +114,30 @@ up-then-down refresh.
 * Turn on *Send notifications to PC* to see phone notifications as toasts on
   the PC, copy verification codes and reply.
 
+### Remote screen (see and control the PC from the tablet, like AnyDesk)
+
+On the phone or tablet tap **Open PC screen**. The PC's screen appears on the
+device and you control it with touch:
+
+| Touch mode (default)        | Touchpad mode                    |
+|-----------------------------|----------------------------------|
+| Tap = click                 | Slide = move the pointer         |
+| Hold = right-click          | Tap = click                      |
+| Drag = drag (select, move)  | Two-finger tap = right-click     |
+| Two fingers = scroll        | Two fingers = scroll             |
+| Pinch = zoom, *Fit screen* resets | |
+
+*Keyboard* opens the on-screen keyboard plus Ctrl / Alt / Win / Shift
+(tap once, then the next key: Ctrl, then C = copy), Esc, Tab, arrows, Del,
+Home/End, PgUp/PgDn, F5 and PrtSc. A tablet's physical keyboard works too,
+shortcuts included.
+
+On the PC a red bar shows who is viewing, with **Stop**. *Settings → Remote
+screen* chooses **Allow control**, **View only** or **Off**
+(`edgeflow host --screen view|off` on the command line). It uses the same
+port and pairing code as everything else, and needs the Xorg desktop on Ubuntu
+and Screen Recording permission on macOS (asked the first time).
+
 Discovery uses UDP port 47820, the link TCP 47821 (audio UDP 47822). The
 Windows installer opens the firewall; on Ubuntu with ufw active:
 `sudo ufw allow 47820:47822/udp && sudo ufw allow 47821/tcp`.
@@ -283,6 +307,9 @@ The two rules that make it feel native:
 - **Android typing:** gestures cannot type into most apps; text arrives through
   the clipboard channel until an IME bridge is added.
 - **Same network only by default** — no relay server, on purpose.
+- **Remote screen** streams JPEG frames (about 15 per second, fewer on a busy
+  Wi-Fi), the main monitor only, and like the phone link it is not encrypted on
+  the Wi-Fi. Typing uses a US key layout; other characters are pasted.
 
 ## Security notes
 

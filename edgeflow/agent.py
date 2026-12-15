@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from . import audio as A
 from . import events as E
 from . import protocol as P
+from . import screen as S
 from .backends.base import InputBackend
 from .layout import Crossing, Device, Layout
 from .transport import Connection, PeerInfo, Server, connect
@@ -110,10 +111,17 @@ class Agent:
         self.notifications: list[dict] = []
         self._join_order: list[str] = []  # peer ids, for Ctrl+Alt+1..9
         self._park_jump: tuple[int, int, int, int] | None = None
+        # remote screen: viewers that see (and maybe control) this screen
+        self.screen_mode = "control"     # control | view | off
+        self.screens: dict[int, S.ScreenSession] = {}
+        self.on_screen = None            # window app: fn() when viewers change
+        self.screen_grabber = None       # tests: a fake screen grabber
 
     # ---------------------------------------------------------------- host
     def start_host(self, layout: Layout) -> int:
         self.layout = layout
+        if "screen" not in self.me.caps:
+            self.me.caps = tuple(self.me.caps) + ("screen",)
         self.server = Server(self.code, self.me, port=self.port,
                              cert_dir=self.cert_dir, use_tls=self.use_tls)
         self.server.on_peer = self._peer_joined
@@ -143,6 +151,9 @@ class Agent:
         return host, self.audio_port
 
     def _peer_joined(self, conn: Connection) -> None:
+        if conn.peer.role == S.ROLE:
+            self._screen_joined(conn)
+            return
         try:
             side = self._pick_side(conn.peer)
         except RuntimeError:
@@ -214,6 +225,13 @@ class Agent:
             self.on_status(self.status())
 
     def _peer_left(self, conn: Connection, why: str) -> None:
+        if conn.peer.role == S.ROLE:
+            self._screen_left(conn, why)
+            return
+        if self.peers.get(conn.peer.id) is not conn:
+            # an older link of a device that has already reconnected
+            log(f"{conn.peer.name}: old link closed ({why})")
+            return
         self.peers.remove(conn.peer.id)
         if self.remote is conn:
             self._return_home(silent=True)
@@ -321,7 +339,8 @@ class Agent:
         if self._shortcut(ev):
             return
         if self.remote is None:
-            if ev.kind == E.MOVE and self.layout is not None:
+            if ev.kind == E.MOVE and self.layout is not None \
+                    and not self._viewer_driving():
                 crossing = self.layout.exit_edge(x, y, dx, dy)
                 if crossing is not None:
                     self._cross_to(crossing, x, y)
@@ -410,8 +429,82 @@ class Agent:
         if not silent and dev:
             log(f"<- {dev.name}")
 
+    # -------------------------------------------------------- remote screen
+    def _screen_joined(self, conn: Connection) -> None:
+        if self.screen_mode == "off":
+            log(f"{conn.peer.name} wanted to see this screen: remote screen is off")
+            conn.send(CTRL, {"action": "screen_error",
+                             "why": "Remote screen is turned off on this PC "
+                                    "(edgeflow window → Settings)."})
+            conn.close("remote screen is off")
+            return
+        if self.remote is not None:
+            # the viewer drives this PC's own pointer: bring it home first
+            self._return_home(silent=True)
+        sess = S.ScreenSession(conn, self.backend, mode=self.screen_mode,
+                               grabber=self.screen_grabber)
+        self.screens[id(conn)] = sess
+        conn.send(CTRL, {"action": "screen", "mode": sess.mode,
+                         "w": self.backend.screen_size()[0],
+                         "h": self.backend.screen_size()[1]})
+        sess.start()
+        verb = "controlling" if sess.controlling else "viewing"
+        log(f"{conn.peer.name} is {verb} this screen")
+        self._screen_changed()
+
+    def _screen_left(self, conn: Connection, why: str) -> None:
+        sess = self.screens.pop(id(conn), None)
+        if sess is not None:
+            sess.stop()
+            log(f"{conn.peer.name} stopped viewing this screen ({why})")
+        self._screen_changed()
+
+    def _screen_changed(self) -> None:
+        if self.on_screen:
+            try:
+                self.on_screen()
+            except Exception:  # noqa: BLE001
+                pass
+        if self.on_status:
+            self.on_status(self.status())
+
+    def _viewer_driving(self) -> bool:
+        """A viewer touched the screen in the last second: its taps near an
+        edge must not throw the pointer onto a device."""
+        now = time.monotonic()
+        return any(s.controlling and now - s.last_input < 1.0
+                   for s in list(self.screens.values()))
+
+    def screen_viewers(self) -> list[dict]:
+        return [s.stats() for s in list(self.screens.values()) if s.active]
+
+    def set_screen_mode(self, mode: str) -> None:
+        if mode not in S.MODES:
+            return
+        self.screen_mode = mode
+        for sess in list(self.screens.values()):
+            if mode == "off":
+                sess.conn.send(CTRL, {"action": "screen_error",
+                                      "why": "The PC turned remote screen off."})
+                sess.conn.close("remote screen turned off")
+            else:
+                sess.mode = mode
+                sess.conn.send(CTRL, {"action": "screen", "mode": mode})
+
+    def stop_screens(self) -> None:
+        """'Stop' in the window: end every remote-screen session now."""
+        for sess in list(self.screens.values()):
+            sess.conn.send(CTRL, {"action": "screen_error",
+                                  "why": "The PC ended the remote screen session."})
+            sess.conn.close("stopped on the PC")
+
     # ------------------------------------------------------- host messages
     def _host_msg(self, conn: Connection, msg: P.Msg) -> None:
+        if conn.peer.role == S.ROLE:
+            sess = self.screens.get(id(conn))
+            if sess is not None:
+                sess.handle(msg)
+            return
         if msg.type == P.CLIP:
             self._apply_remote_clip(msg.payload)
         elif msg.type == P.FILE_OFFER:
@@ -671,6 +764,7 @@ class Agent:
             "remote": self.remote.peer.name if self.remote else None,
             "audio": self.audio_stats(),
             "layout": self.layout.to_dict() if self.layout else None,
+            "screens": self.screen_viewers(),
         }
 
     def peer_by_name(self, name: str) -> Connection | None:
@@ -688,6 +782,10 @@ class Agent:
             self.audio_tx.stop()
         if self.audio_rx is not None:
             self.audio_rx.stop()
+        for sess in list(self.screens.values()):
+            sess.stop()
+            sess.conn.close("host stopped")
+        self.screens.clear()
         self.backend.release_input()
         self.backend.stop_capture()
         for conn in list(self.peers.by_id.values()):

@@ -11,6 +11,8 @@ sys.path.insert(0, ROOT)
 
 from edgeflow import audio as A  # noqa: E402
 from edgeflow import discovery  # noqa: E402
+from edgeflow import events as E  # noqa: E402
+from edgeflow import screen as S  # noqa: E402
 
 KT = os.path.join(ROOT, "android", "app", "src", "main", "java", "dev", "edgeflow")
 
@@ -41,6 +43,32 @@ class TestAndroidContract(unittest.TestCase):
         src = kotlin("AudioReceiver.kt")
         self.assertIn("!pending.containsKey(nextSeq)", src)
         self.assertIn("nextSeq - 50", src)          # follows a restarted sender
+
+    def test_remote_screen_messages_match(self):
+        wire = kotlin("Wire.kt")
+        for const, value in (("SFRAME", S.FRAME), ("SCUR", S.CURSOR),
+                             ("SACK", S.ACK), ("SIN", S.SIN)):
+            self.assertIn(f'const val {const} = "{value}"', wire)
+        self.assertIn('auth.put("role", role)', wire)
+        rs = kotlin("RemoteScreenActivity.kt")
+        self.assertIn(f'role = "{S.ROLE}"', rs)
+        self.assertIn('"screen_error"', rs)
+        self.assertIn('contains("\\"screen\\"")', rs)   # checks the PC supports it
+
+    def test_remote_screen_keys_are_known_to_the_pc(self):
+        rs = kotlin("RemoteScreenActivity.kt")
+        names = set(re.findall(r'"(KEY_[A-Z0-9]+)"', rs))
+        names |= {f"KEY_{c}" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
+        names |= {f"KEY_F{i}" for i in range(1, 13)}
+        unknown = sorted(n for n in names if n not in E.KNOWN_KEYS)
+        self.assertEqual(unknown, [], "Android sends keys the PC would drop")
+
+    def test_remote_screen_activity_is_declared(self):
+        with open(os.path.join(ROOT, "android", "app", "src", "main",
+                               "AndroidManifest.xml"), encoding="utf-8") as fh:
+            manifest = fh.read()
+        self.assertIn('android:name=".RemoteScreenActivity"', manifest)
+        self.assertIn("RemoteScreenActivity.open(this)", kotlin("MainActivity.kt"))
 
 
 if __name__ == "__main__":
