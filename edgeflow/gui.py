@@ -35,6 +35,21 @@ def local_ip() -> str:
         s.close()
 
 
+WAYLAND_HELP = ("Ubuntu is using Wayland, which doesn't let apps follow the mouse "
+                "to the screen edge - so it can't cross to your other devices "
+                "(files and clipboard still work). Log out, click the gear on the "
+                "login screen, choose \"Ubuntu on Xorg\" and log in again.")
+
+
+def on_wayland() -> bool:
+    import os
+    import sys
+    return sys.platform.startswith("linux") and (
+        os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+        or (bool(os.environ.get("WAYLAND_DISPLAY")) and
+            os.environ.get("XDG_SESSION_TYPE", "").lower() != "x11"))
+
+
 def friendly_error(exc: BaseException) -> str:
     """Turn the errors people actually hit into something they can act on."""
     if isinstance(exc, OSError) and exc.errno in PORT_IN_USE:
@@ -490,6 +505,14 @@ def run() -> int:
     share.columnconfigure(1, weight=4, uniform="c")
     share.rowconfigure(0, weight=1)
 
+    if on_wayland():
+        warn = tk.Frame(body, background="#FEF3E2", padx=16, pady=12,
+                        highlightthickness=1, highlightbackground="#F5D9A8")
+        warn.pack(fill="x", pady=(12, 0), before=scroll_box)
+        label(warn, "The mouse can't cross on Wayland", "btn", "#92400E", "#FEF3E2").pack(
+            anchor="w")
+        autowrap(label(warn, WAYLAND_HELP, "small", "#92400E", "#FEF3E2"), 36).pack(
+            anchor="w", fill="x", pady=(2, 0))
     c_out, conn = card(share)
     c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
     label(conn, "Connect a phone or tablet", "h2").pack(anchor="w")
