@@ -56,6 +56,9 @@ def cmd_host(args, cfg) -> int:
             return 4
         raise
     log(f"screen {layout.host_w}x{layout.host_h}, backend {backend.name}")
+    from .gui import WAYLAND_HELP, on_wayland
+    if on_wayland():
+        log("WARNING: " + WAYLAND_HELP)
     if args.audio:
         agent.enable_audio(device=args.audio_device, target_ms=args.audio_buffer)
         if agent.audio_tx is not None:
