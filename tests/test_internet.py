@@ -333,9 +333,11 @@ class TestPublicSignaling(unittest.TestCase):
                 try:
                     pg.wait_for_function("window.__ef && window.__ef.live", timeout=45000)
                 except Exception:
-                    self.fail("not connected: " + pg.inner_text("#msg") + " | viewer signal: "
-                              + repr(pg.evaluate("window.__ef.sigLog")) + " | PC: "
-                              + " / ".join(l for l in lines if "internet" in l)[-1500:])
+                    print("EFDEBUG viewer: " + pg.inner_text("#msg") + " signal: "
+                          + repr(pg.evaluate("window.__ef.sigLog")), file=sys.stderr)
+                    print("EFDEBUG PC: " + " / ".join(l for l in lines if "internet" in l)[-2500:],
+                          file=sys.stderr)
+                    self.fail("not connected: " + pg.inner_text("#msg"))
                 pg.wait_for_function("video.videoWidth > 0", timeout=20000)
                 pg.mouse.click(640, 360)
                 self.assertTrue(wait_for(lambda: any(e.kind == "b" for e in be.injected), 8))

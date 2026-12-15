@@ -79,6 +79,8 @@ jobs:
                                  or "assert" in l.lower())][-12:]
               detail = " | ".join(i[:160] for i in (interesting or text.splitlines()[-8:]))
               print(f"::error title={name}::{detail}"[:4000])
+              for l in [l for l in text.splitlines() if "EFDEBUG" in l][-6:]:
+                  print(f"::error title={name} debug::{l[:3000]}")
           PY
 
       - name: Upload logs
