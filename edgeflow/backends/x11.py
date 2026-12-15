@@ -142,6 +142,8 @@ class X11Backend(InputBackend):
         self._grab_thread: threading.Thread | None = None
         self._input_grabbed = False
         self._poll_last = (0, 0)
+        self._xfixes = None
+        self._cursor_hidden = False
         self._clip = None  # lazy ClipboardX11
 
     # -- bindings ---------------------------------------------------------
@@ -435,6 +437,7 @@ class X11Backend(InputBackend):
         x.XSync(self.dpy, False)
         self._input_grabbed = True
         self._grabbing = krc == 0
+        self._cursor(False)              # no laptop cursor while on a device
         self._grab_stop = threading.Event()   # one per grab: old loops stay stopped
         self._grab_thread = threading.Thread(target=self._input_loop,
                                              name="ef-x11-input", daemon=True)
@@ -463,14 +466,33 @@ class X11Backend(InputBackend):
             pass
         self._input_grabbed = False
         self._grabbing = False
+        self._cursor(True)
+
+    def _cursor(self, show: bool) -> None:
+        """Hide/show the pointer on this screen (XFixes; skipped if missing)."""
+        try:
+            if self._xfixes is None:
+                self._xfixes = ctypes.CDLL(ctypes.util.find_library("Xfixes")
+                                           or "libXfixes.so.3")
+                for fn in (self._xfixes.XFixesHideCursor, self._xfixes.XFixesShowCursor):
+                    fn.argtypes = [c_void_p, c_ulong]
+            if show and self._cursor_hidden:
+                self._xfixes.XFixesShowCursor(self.dpy, self.root)
+                self._cursor_hidden = False
+            elif not show and not self._cursor_hidden:
+                self._xfixes.XFixesHideCursor(self.dpy, self.root)
+                self._cursor_hidden = True
+            self.xlib.XFlush(self.dpy)
+        except (OSError, AttributeError):
+            self._xfixes = False
 
     def _input_loop(self) -> None:
         ev = _XEvent()
         stop = self._grab_stop
         w, h = self._w, self._h
         cx, cy = w // 2, h // 2
-        margin_x, margin_y = max(w // 6, 80), max(h // 6, 80)
         last = self.pointer()
+        syncing = False          # dropping motion queued before our last re-centre
         while not stop.is_set():
             try:
                 if not self.xlib.XPending(self.dpy):
@@ -482,6 +504,13 @@ class X11Backend(InputBackend):
             t = ev.type
             if t == MotionNotify:
                 x, y = ev.motion.x_root, ev.motion.y_root
+                if syncing:
+                    # events queued before the re-centre are relative to the
+                    # old spot; the re-centre's own event (at the centre) ends it
+                    if (x, y) == (cx, cy):
+                        syncing = False
+                        last = (cx, cy)
+                    continue
                 if (x, y) == last:
                     continue
                 dx, dy = x - last[0], y - last[1]
@@ -489,13 +518,12 @@ class X11Backend(InputBackend):
                 if (dx or dy) and self._cb:
                     self._cb(E.move(x / max(w - 1, 1), y / max(h - 1, 1)),
                              x, y, dx, dy)
-                # Keep the physical pointer away from the screen borders so it
-                # never stops producing deltas.
-                if (x < margin_x or x > w - margin_x or
-                        y < margin_y or y > h - margin_y):
+                # Put the (hidden) pointer back in the middle after every move:
+                # it stays frozen on this screen while the mouse is on a device.
+                if (x, y) != (cx, cy):
                     self.xtst.XTestFakeMotionEvent(self.dpy, 0, cx, cy, 0)
                     self.xlib.XFlush(self.dpy)
-                    last = (cx, cy)
+                    syncing = True
             elif t in (ButtonPress, ButtonRelease):
                 code = ev.key.keycode
                 if not self._cb:

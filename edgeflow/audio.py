@@ -185,21 +185,23 @@ def capture_command(rate: int = DEFAULT_RATE, channels: int = DEFAULT_CHANNELS,
                     device: str | None = None) -> list[str] | None:
     """Best available raw-capture command for this OS, or None."""
     if sys.platform.startswith("linux"):
+        # Capture what the SPEAKERS play (the default sink's monitor). Without
+        # this, pw-record/parec record the default input - the microphone.
         if shutil.which("pw-record"):
             cmd = ["pw-record", f"--rate={rate}", f"--channels={channels}",
                    "--format=s16", "--latency=20ms", "-"]
             if device:
                 cmd.insert(-1, f"--target={device}")
+            else:
+                cmd.insert(-1, "--properties={ stream.capture.sink = true }")
             return cmd
         if shutil.which("parec"):
-            cmd = ["parec", f"--rate={rate}", f"--channels={channels}",
-                   "--format=s16le", "--latency-msec=20", "--raw"]
-            if device:
-                cmd.append(f"--device={device}")
-            return cmd
+            return ["parec", f"--rate={rate}", f"--channels={channels}",
+                    "--format=s16le", "--latency-msec=20", "--raw",
+                    f"--device={device or '@DEFAULT_MONITOR@'}"]
         if shutil.which("ffmpeg"):
             return ["ffmpeg", "-loglevel", "quiet", "-f", "pulse", "-i",
-                    device or "default", "-f", "s16le", "-acodec", "pcm_s16le",
+                    device or "@DEFAULT_MONITOR@", "-f", "s16le", "-acodec", "pcm_s16le",
                     "-ar", str(rate), "-ac", str(channels), "-"]
         return None
     if sys.platform == "win32":

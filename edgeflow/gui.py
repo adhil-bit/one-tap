@@ -134,6 +134,17 @@ class Session:
                 pass
             raise
         self.agent, self.mode = agent, "host"
+        if cfg.get("share_audio", True):
+            self.set_audio(True)
+
+    def set_audio(self, on: bool) -> None:
+        """Speaker sync: send this PC's sound to connected devices."""
+        if self.agent is None or self.mode != "host":
+            return
+        if on and self.agent.audio_tx is None:
+            self.agent.enable_audio()
+        elif not on:
+            self.agent.disable_audio()
 
     def start_join(self, cfg: dict, host: str, code: str) -> None:
         from .agent import Agent
@@ -883,7 +894,7 @@ def run() -> int:
     g_out.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(16, 0))
     label(gc, "General", "h2").pack(anchor="w", pady=(0, 6))
 
-    def pref_row(parent, key: str, text: str, default: bool) -> None:
+    def pref_row(parent, key: str, text: str, default: bool, on_change=None) -> None:
         row = tk.Frame(parent, background=CARD)
         row.pack(fill="x", pady=5)
         label(row, text, "small").pack(side="left")
@@ -891,10 +902,15 @@ def run() -> int:
         def chg(v: bool) -> None:
             cfg[key] = v
             config.save(cfg)
+            if on_change:
+                on_change(v)
         Switch(row, bool(cfg.get(key, default)), chg).pack(side="right")
 
     pref_row(gc, "autostart_share", "Start sharing when edgeflow opens", True)
     pref_row(gc, "show_notifications", "Show phone notifications on this PC", True)
+    pref_row(gc, "share_audio", "Speaker sync: play this PC's sound on devices", True,
+             lambda v: threading.Thread(target=session.set_audio, args=(v,),
+                                        daemon=True).start())
     settings.rowconfigure(0, weight=1)
 
     # ---- toasts (phone notifications, received screenshots) ------------------
