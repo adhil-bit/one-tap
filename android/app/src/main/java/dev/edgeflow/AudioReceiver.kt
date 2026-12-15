@@ -37,6 +37,9 @@ class AudioReceiver(
         private set
     var lostFrames = 0
         private set
+    private var gotFirst = false
+    private var warnedBad = false
+    private var lastReport = System.currentTimeMillis()
 
     fun start(): Boolean {
         if (running) return true
@@ -121,14 +124,28 @@ class AudioReceiver(
             } catch (e: Exception) {
                 break
             }
-            val seq = parseAndQueue(buf, pkt.length) ?: continue
+            val seq = parseAndQueue(buf, pkt.length)
+            if (seq == null) {
+                if (!warnedBad) { warnedBad = true; onLog("audio: ignoring packets in an unknown format") }
+                continue
+            }
+            if (!gotFirst) { gotFirst = true; onLog("audio: sound arriving from the PC") }
             flush(seq)
+            val now = System.currentTimeMillis()
+            if (now - lastReport > 10_000) {
+                lastReport = now
+                onLog("audio: played $playedFrames, lost $lostFrames packets")
+            }
         }
     }
 
     private fun parseAndQueue(b: ByteArray, len: Int): Int? {
         if (len <= HEADER) return null
-        val bb = ByteBuffer.wrap(b, 0, len)
+        // The PC packs the header little-endian (audio.py: "<4sIQIH"). A
+        // ByteBuffer is big-endian by default, which turned 48000 Hz into
+        // ~3 billion Hz - every packet failed the rate check and was dropped,
+        // so speaker sync was silent.
+        val bb = ByteBuffer.wrap(b, 0, len).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val magic = ByteArray(4).also { bb.get(it) }
         if (String(magic, Charsets.US_ASCII) != "EFAU") return null
         val seq = bb.int
@@ -140,8 +157,18 @@ class AudioReceiver(
         val pcm = ByteArray(len - HEADER)
         bb.get(pcm)
         synchronized(pending) {
+            // The PC restarted its audio (sequence numbers start over): follow it.
+            if (nextSeq >= 0 && seq < nextSeq - 50) {
+                pending.clear()
+                nextSeq = -1
+            }
             if (nextSeq < 0) nextSeq = seq
             if (seq >= nextSeq) pending[seq] = pcm
+            // never let a backlog build up (it would only add delay)
+            while (pending.size > 25) {
+                pending.remove(pending.keys.minOrNull() ?: break)
+                lostFrames++
+            }
         }
         return seq
     }
@@ -150,6 +177,13 @@ class AudioReceiver(
         val t = track ?: return
         synchronized(pending) {
             if (nextSeq < 0 || pending.size < TARGET_PACKETS) return
+            // A packet lost on Wi-Fi never arrives. Waiting for it used to stop
+            // playback for good after the first loss; skip to what we have.
+            if (!pending.containsKey(nextSeq)) {
+                val first = pending.keys.minOrNull() ?: return
+                lostFrames += first - nextSeq
+                nextSeq = first
+            }
             while (true) {
                 val pcm = pending.remove(nextSeq) ?: break
                 try {

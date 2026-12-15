@@ -185,8 +185,22 @@ def capture_command(rate: int = DEFAULT_RATE, channels: int = DEFAULT_CHANNELS,
                     device: str | None = None) -> list[str] | None:
     """Best available raw-capture command for this OS, or None."""
     if sys.platform.startswith("linux"):
-        # Capture what the SPEAKERS play (the default sink's monitor). Without
-        # this, pw-record/parec record the default input - the microphone.
+        # Capture what the SPEAKERS play (the default sink's monitor), never the
+        # microphone. Order matters: pw-record only streams raw audio to a pipe
+        # from PipeWire 1.2 on (Ubuntu 24.04 ships 1.0.5, where it gives
+        # nothing), and parec is often not installed - ffmpeg talks to
+        # PipeWire's PulseAudio layer and works on both.
+        monitor = device or "@DEFAULT_MONITOR@"
+        if shutil.which("parec"):
+            return ["parec", f"--rate={rate}", f"--channels={channels}",
+                    "--format=s16le", "--latency-msec=20", "--raw",
+                    f"--device={monitor}"]
+        if shutil.which("ffmpeg"):
+            return ["ffmpeg", "-loglevel", "error", "-nostdin",
+                    "-fflags", "nobuffer", "-f", "pulse",
+                    "-fragment_size", str(frame_bytes(rate, channels)),
+                    "-i", monitor, "-f", "s16le", "-acodec", "pcm_s16le",
+                    "-ar", str(rate), "-ac", str(channels), "-"]
         if shutil.which("pw-record"):
             cmd = ["pw-record", f"--rate={rate}", f"--channels={channels}",
                    "--format=s16", "--latency=20ms", "-"]
@@ -195,14 +209,6 @@ def capture_command(rate: int = DEFAULT_RATE, channels: int = DEFAULT_CHANNELS,
             else:
                 cmd.insert(-1, "--properties={ stream.capture.sink = true }")
             return cmd
-        if shutil.which("parec"):
-            return ["parec", f"--rate={rate}", f"--channels={channels}",
-                    "--format=s16le", "--latency-msec=20", "--raw",
-                    f"--device={device or '@DEFAULT_MONITOR@'}"]
-        if shutil.which("ffmpeg"):
-            return ["ffmpeg", "-loglevel", "quiet", "-f", "pulse", "-i",
-                    device or "@DEFAULT_MONITOR@", "-f", "s16le", "-acodec", "pcm_s16le",
-                    "-ar", str(rate), "-ac", str(channels), "-"]
         return None
     if sys.platform == "win32":
         if shutil.which("ffmpeg"):
@@ -260,7 +266,8 @@ class SubprocessSink:
         if not self.cmd:
             return False
         try:
-            self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE,
+            from .util import system_env
+            self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, env=system_env(),
                                          stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL)
             return True
@@ -317,15 +324,25 @@ class AudioSender:
     def start(self) -> bool:
         if not self.cmd:
             return False
+        from .util import emit, system_env
         try:
             self._proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE,
-                                          stderr=subprocess.DEVNULL, bufsize=0)
+                                          stderr=subprocess.DEVNULL, bufsize=0,
+                                          env=system_env())
         except OSError:
             self._proc = None
             return False
         self._thread = threading.Thread(target=self._run, name="ef-audio-tx",
                                         daemon=True)
         self._thread.start()
+
+        def watchdog() -> None:     # say so instead of staying silently mute
+            time.sleep(4)
+            if not self._stop.is_set() and self.sent == 0:
+                emit(f"[edgeflow] audio: {self.cmd[0]} captured no sound in 4 s "
+                     "- is something playing? (speaker sync needs parec, "
+                     "ffmpeg or PipeWire >= 1.2)")
+        threading.Thread(target=watchdog, name="ef-audio-watch", daemon=True).start()
         return True
 
     def _run(self) -> None:
@@ -335,6 +352,9 @@ class AudioSender:
         while not self._stop.is_set():
             chunk = _read_exact(fd, n)
             if not chunk:
+                if not self._stop.is_set():
+                    from .util import emit
+                    emit(f"[edgeflow] audio: {self.cmd[0]} stopped - speaker sync off")
                 break
             pkt = Packet(self.seq, int(time.monotonic() * 1e6), self.rate,
                          self.channels, chunk)
