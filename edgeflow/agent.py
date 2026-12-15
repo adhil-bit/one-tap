@@ -143,7 +143,13 @@ class Agent:
         return host, self.audio_port
 
     def _peer_joined(self, conn: Connection) -> None:
-        side = self._pick_side(conn.peer)
+        try:
+            side = self._pick_side(conn.peer)
+        except RuntimeError:
+            # one device per screen edge: a fifth one is turned away, clearly
+            log(f"{conn.peer.name} turned away: all four edges of this screen are in use")
+            conn.close("all four sides of this PC already have a device")
+            return
         dev = Device(conn.peer.id, conn.peer.name, conn.peer.w or 1080,
                      conn.peer.h or 1920, conn.peer.platform)
         self.layout.place(side, dev)
