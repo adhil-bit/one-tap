@@ -36,6 +36,10 @@ import kotlin.math.abs
  */
 class MainActivity : Activity() {
 
+    companion object {
+        const val VIEWER_URL = "https://adhil-bit.github.io/one-tap/"
+    }
+
     private lateinit var ui: Ui
     private val p get() = ui.p
     private val prefs by lazy { getSharedPreferences(LinkService.PREFS, MODE_PRIVATE) }
@@ -57,6 +61,11 @@ class MainActivity : Activity() {
     private var found: List<FoundPc> = emptyList()
     private var searching = false
     private val refresh: () -> Unit = { render() }
+    private val hostRefresh: () -> Unit = { runOnUiThread { renderHost() } }
+    private lateinit var hostSwitch: Switch
+    private lateinit var hostIdView: TextView
+    private lateinit var hostStatus: TextView
+    private var hostRendering = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,12 +88,14 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         LinkService.listeners.add(refresh)
+        HostScreenService.listeners.add(hostRefresh)
         render()
         if (LinkService.instance?.state != LinkService.State.CONNECTED) search()
     }
 
     override fun onPause() {
         LinkService.listeners.remove(refresh)
+        HostScreenService.listeners.remove(hostRefresh)
         super.onPause()
     }
 
@@ -224,6 +235,36 @@ class MainActivity : Activity() {
             "and type its ID. Also works in any browser."), ui.lp(top = 8))
         page.addView(rs, ui.lp(top = 14))
 
+        // ---- this device's screen, from anywhere
+        val hs = ui.card()
+        val hh = ui.hbox()
+        val hcol = ui.vbox()
+        hcol.addView(ui.title("Use this device from anywhere"))
+        hcol.addView(ui.caption("Your laptop (or any browser) sees this screen and controls " +
+            "it over the internet."), ui.lp(top = 2))
+        hh.addView(hcol, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight = 1f))
+        hostSwitch = Switch(this).apply {
+            setOnCheckedChangeListener { _, on -> if (!hostRendering) setHosting(on) }
+        }
+        hh.addView(hostSwitch)
+        hs.addView(hh)
+        hostIdView = ui.text("", 22f, p.text, true).apply { setTextIsSelectable(true) }
+        hs.addView(hostIdView, ui.lp(top = 12))
+        hostStatus = ui.caption("")
+        hs.addView(hostStatus, ui.lp(top = 4))
+        val hrow = ui.hbox()
+        hrow.addView(ui.button("Copy viewer link", "soft") { copyHostLink() },
+            ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight = 1f))
+        hrow.addView(ui.space(1), LinearLayout.LayoutParams(ui.dp(10), 1))
+        hrow.addView(ui.button("New code", "ghost") {
+            HostScreenService.hostCode(this, fresh = true)
+            renderHost()
+        }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight = 1f))
+        hs.addView(hrow, ui.lp(top = 12))
+        hs.addView(ui.caption("On the laptop: open edgeflow → Use another PC → Open viewer " +
+            "(or $VIEWER_URL), then type this ID and code."), ui.lp(top = 8))
+        page.addView(hs, ui.lp(top = 14))
+
         // ---- shortcuts help
         val keys = ui.card()
         keys.addView(ui.title("Keyboard shortcuts"))
@@ -305,6 +346,7 @@ class MainActivity : Activity() {
 
     // ================================================================== state
     private fun render() {
+        renderHost()
         val link = LinkService.instance
         val st = link?.state ?: LinkService.State.OFF
         val host = prefs.getString("host", "") ?: ""
@@ -524,9 +566,80 @@ class MainActivity : Activity() {
         }
     }
 
+    // ================================================================== sharing this screen
+    private fun setHosting(on: Boolean) {
+        if (!on) {
+            HostScreenService.stop(this)
+            renderHost()
+            return
+        }
+        if (!EdgeAccessibilityService.isRunning) {
+            note("Turn on edgeflow in Accessibility first - it does the taps and typing")
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            renderHost()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 14)
+        }
+        val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+        @Suppress("DEPRECATION")
+        startActivityForResult(mpm.createScreenCaptureIntent(), 13)
+        HostScreenService.state = "starting"
+        HostScreenService.message = ""
+        renderHost()
+    }
+
+    private fun renderHost() {
+        if (!::hostSwitch.isInitialized) return
+        val st = HostScreenService.state
+        val running = HostScreenService.instance != null
+        hostRendering = true
+        hostSwitch.isChecked = running || st == "starting"
+        hostRendering = false
+        val id = HostScreenService.hostId(this)
+        val code = HostScreenService.hostCode(this)
+        hostIdView.text = "ID ${HostScreenService.pretty(id)}   ·   code $code"
+        val who = HostScreenService.viewers.values.joinToString(", ")
+        hostStatus.text = when {
+            who.isNotEmpty() -> "● $who is using this screen"
+            st == "online" -> "● Online - waiting for a device"
+            st == "starting" -> "Starting…"
+            st == "offline" -> "No internet - retrying"
+            st == "error" -> HostScreenService.message.ifEmpty { "Something went wrong" }
+            else -> "Off"
+        }
+        hostStatus.setTextColor(when {
+            who.isNotEmpty() -> p.warn
+            st == "online" -> p.good
+            st == "error" -> p.warn
+            else -> p.muted
+        })
+    }
+
+    private fun copyHostLink() {
+        val id = HostScreenService.hostId(this)
+        val link = "$VIEWER_URL#id=$id"
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("edgeflow viewer", link))
+        note("Link copied - share the code separately")
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 13) {
+            if (resultCode == RESULT_OK && data != null) {
+                HostScreenService.start(this, resultCode, data)
+            } else {
+                HostScreenService.state = "off"
+                note("Screen sharing wasn't allowed")
+            }
+            renderHost()
+            return
+        }
         if (resultCode != RESULT_OK || data == null) return
         when (requestCode) {
             11 -> data.data?.let { handlePairUri(it) }

@@ -22,6 +22,8 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.webkit.WebChromeClient
+import android.webkit.WebView
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -87,6 +89,8 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        closeHostWebNow()
+        HostScreenService.instance?.shutdown()
         hideCursor()
         LinkService.instance?.onAccessibilityChanged()
         super.onDestroy()
@@ -149,6 +153,58 @@ class EdgeAccessibilityService : AccessibilityService() {
         val lp = v.layoutParams as WindowManager.LayoutParams
         lp.x = cursorX.toInt(); lp.y = cursorY.toInt()
         runCatching { wm?.updateViewLayout(v, lp) }
+    }
+
+    // ------------------------------------------------------------- remote screen host
+    private var hostWeb: WebView? = null
+
+    /** Runs web/host.html (HostScreenService) in a tiny window of this service,
+     *  so it keeps running while other apps are in front. */
+    fun openHostWeb(url: String) = main.post {
+        closeHostWebNow()
+        val w = WebView(this)
+        @Suppress("SetJavaScriptEnabled")
+        w.settings.javaScriptEnabled = true
+        w.settings.domStorageEnabled = true
+        w.settings.mediaPlaybackRequiresUserGesture = false
+        w.webChromeClient = WebChromeClient()
+        val lp = WindowManager.LayoutParams(
+            2, 2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT)
+        lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+        try {
+            wm?.addView(w, lp)
+            hostWeb = w
+            w.loadUrl(url)
+        } catch (e: Exception) {
+            w.destroy()
+        }
+    }
+
+    fun closeHostWeb() = main.post { closeHostWebNow() }
+
+    private fun closeHostWebNow() {
+        val w = hostWeb ?: return
+        hostWeb = null
+        runCatching { wm?.removeView(w) }
+        w.destroy()
+    }
+
+    /** Where the pointer is, 0..1 each way. */
+    fun cursorNorm(): FloatArray = floatArrayOf(
+        cursorX / max(1f, screenWidth() - 1f), cursorY / max(1f, screenHeight() - 1f))
+
+    /** Text typed on the viewer goes into the focused field. */
+    fun typeText(s: String) = main.post {
+        val n = editable() ?: return@post
+        val parts = s.split("\n")
+        parts.forEachIndexed { i, part ->
+            if (part.isNotEmpty()) insert(n, part)
+            if (i < parts.size - 1) enter(n)
+        }
     }
 
     // ------------------------------------------------------------------ input entry

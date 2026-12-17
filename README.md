@@ -171,6 +171,22 @@ both sides prove they know it (HMAC), so a wrong code or a fake PC is refused,
 and five wrong codes lock the PC for a minute. *New ID* makes a fresh one.
 On macOS allow Screen Recording for the browser the first time.
 
+#### The other way: control the tablet or phone from the laptop
+
+In the Android app turn on **Use this device from anywhere** (Accessibility
+for edgeflow must be on; Android asks once to allow screen sharing, tap
+**Start now**). The card shows the device's ID and code. On the laptop open
+edgeflow → *Use another PC* → **Open remote viewer** (or the GitHub Pages
+link in any browser) and type them. The laptop's mouse moves the device's
+pointer, clicks tap, the wheel scrolls and typing goes into the focused
+field. A notification on the device shows who is connected, with **Stop**.
+
+Inside the app this runs the same `host.html` page as the PC, in a tiny
+hidden WebView: Android's screen capture serves JPEG frames to it over
+127.0.0.1 only (`LocalBridge`, token-protected), and it sends them on with
+WebRTC. Android needs the screen-sharing permission again every time it's
+turned on - that is Android's rule, not edgeflow's.
+
 Discovery uses UDP port 47820, the link TCP 47821 (audio UDP 47822). The
 Windows installer opens the firewall; on Ubuntu with ufw active:
 `sudo ufw allow 47820:47822/udp && sudo ufw allow 47821/tcp`.

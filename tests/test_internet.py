@@ -28,6 +28,7 @@ from edgeflow.backends.base import FakeBackend  # noqa: E402
 from edgeflow.layout import Layout  # noqa: E402
 from edgeflow.transport import PeerInfo  # noqa: E402
 from peerjs_mock import MockNtfy, MockPeerServer  # noqa: E402
+from android_bridge_mock import MockAndroidBridge  # noqa: E402
 
 CHROME = os.environ.get("EDGEFLOW_BROWSER") or I.find_browser()
 try:
@@ -326,6 +327,77 @@ class TestInternetEndToEnd(unittest.TestCase):
         pg.wait_for_selector("#banner", state="visible", timeout=8000)
         self.assertIn("ended", pg.inner_text("#bText"))
         self.assertTrue(wait_for(lambda: not self.agent.screen_viewers(), 5))
+
+
+@unittest.skipUnless(CHROME and sync_playwright, "needs Chrome and Playwright")
+class TestTabletHost(unittest.TestCase):
+    """Laptop -> tablet: the tablet runs web/host.html with its screen as JPEG
+    frames (LocalBridge.kt, here tools/android_bridge_mock.py); the laptop
+    opens the viewer in its browser."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sig = MockPeerServer().start()
+        cls.ntfy = MockNtfy().start()
+        cls.tab = MockAndroidBridge({
+            "id": "555666777", "code": "123-456", "name": "Xiaomi Pad 7", "mode": "control",
+            "ice": [], "signal": {"host": "127.0.0.1", "port": cls.sig.port, "path": "/",
+                                  "secure": False, "key": "peerjs"},
+            "ntfy": f"http://127.0.0.1:{cls.ntfy.port}", "w": 1280, "h": 800}).start()
+        cls.pw = sync_playwright().start()
+        cls.browser = cls.pw.chromium.launch(executable_path=CHROME, headless=True,
+                                             args=["--no-sandbox"])
+        cls.host_page = cls.browser.new_page()
+        cls.host_page.goto(cls.tab.url())
+        assert wait_for(lambda: any(e.get("state") == "online" for e in cls.tab.of("status")), 20)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.pw.stop()
+        for x in (cls.tab, cls.sig, cls.ntfy):
+            x.stop()
+
+    def viewer(self, code="123-456"):
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 800})
+        self.addCleanup(ctx.close)
+        pg = ctx.new_page()
+        pg.goto(f"file://{I.WEB_DIR}/index.html#id=555666777&code={code}"
+                f"&signal=ws://127.0.0.1:{self.sig.port}&ntfy=http://127.0.0.1:{self.ntfy.port}"
+                "&ice=none&auto=1&name=ubuntu-laptop")
+        return pg
+
+    def test_laptop_sees_and_controls_the_tablet(self):
+        pg = self.viewer()
+        pg.wait_for_function("window.__ef && window.__ef.live", timeout=25000)
+        pg.wait_for_function("video.videoWidth > 0", timeout=15000)
+        # the tablet's own screen size arrives, not a PC's
+        self.assertEqual(pg.evaluate("[video.videoWidth, video.videoHeight]"), [1280, 800])
+        self.assertIn("Xiaomi Pad 7", pg.inner_text("#pill"))
+        # frames keep coming (the tablet's screen changes every 100 ms)
+        f1 = pg.evaluate("video.getVideoPlaybackQuality().totalVideoFrames")
+        time.sleep(1.5)
+        self.assertGreater(pg.evaluate("video.getVideoPlaybackQuality().totalVideoFrames") - f1, 5)
+        self.assertTrue(wait_for(lambda: any(e.get("state") == "connected"
+                                             for e in self.tab.of("viewer"))))
+        pg.mouse.click(640, 400)
+        pg.keyboard.press("KeyA")
+        pg.evaluate("window.__ef.sendText('hello')")
+        self.assertTrue(wait_for(lambda: self.tab.of("text"), 5))
+        evs = [e["ev"] for e in self.tab.of("in")]
+        self.assertTrue(any(e["e"] == "b" and e["b"] == 1 for e in evs), evs)
+        self.assertTrue(any(e["e"] == "k" and e["k"] == "KEY_A" for e in evs))
+        m = [e for e in evs if e["e"] == "m"][-1]
+        self.assertAlmostEqual(m["x"], 0.5, delta=0.02)
+        self.assertEqual(self.tab.of("text")[-1]["text"], "hello")
+        # the tablet ends the session
+        self.tab.push({"t": "kick", "why": "The tablet ended the session."})
+        pg.wait_for_selector("#banner", state="visible", timeout=8000)
+
+    def test_wrong_code_for_the_tablet(self):
+        pg = self.viewer(code="999-999")
+        pg.wait_for_function("document.getElementById('msg').className === 'err'", timeout=20000)
+        self.assertIn("Wrong pairing code", pg.inner_text("#msg"))
 
 
 @unittest.skipUnless(os.environ.get("EDGEFLOW_TEST_PUBLIC") and CHROME and sync_playwright

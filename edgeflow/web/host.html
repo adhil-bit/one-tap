@@ -43,8 +43,45 @@ const viewers = new Map();          // signaling id -> {pc, dc, name, authed}
 const fails = [];                   // times of wrong-code attempts
 const MAX_VIEWERS = 3;
 
-const bridge = new WebSocket(`ws://${location.host}/ws?t=${encodeURIComponent(TOKEN)}`);
-function tell(o) { if (bridge.readyState === 1) bridge.send(JSON.stringify(o)); }
+// The link to the app that runs this page: a WebSocket on the PC (edgeflow/internet.py),
+// plain HTTP requests in the Android app (LocalBridge.kt). Same messages either way.
+const HTTP = Q.get("bridge") === "http";
+const TOK = encodeURIComponent(TOKEN);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function wsBridge() {
+  const ws = new WebSocket(`ws://${location.host}/ws?t=${TOK}`);
+  return {
+    send(o) { if (ws.readyState === 1) ws.send(JSON.stringify(o)); },
+    start(h) { ws.onopen = h.open; ws.onclose = h.close; ws.onmessage = (e) => h.message(e.data); },
+  };
+}
+function httpBridge() {
+  let after = 0;
+  return {
+    send(o) { fetch(`/event?t=${TOK}`, { method: "POST", body: JSON.stringify(o) }).catch(() => {}); },
+    start(h) {
+      h.open();
+      (async () => {
+        let fails = 0;
+        for (;;) {
+          try {
+            const r = await fetch(`/poll?t=${TOK}&after=${after}`);
+            if (!r.ok) throw new Error(String(r.status));
+            const j = await r.json();
+            fails = 0;
+            after = j.next;
+            for (const m of j.msgs) await h.message(JSON.stringify(m));
+          } catch (_) {
+            if (++fails > 20) { h.close(); return; }
+            await sleep(500);
+          }
+        }
+      })();
+    },
+  };
+}
+const bridge = HTTP ? httpBridge() : wsBridge();
+function tell(o) { bridge.send(o); }
 function log(msg) { tell({ t: "log", msg: String(msg) }); }
 
 function setState(kind, text) {
@@ -64,10 +101,13 @@ function renderViewers() {
   }
 }
 
-bridge.onopen = () => tell({ t: "hello", ua: navigator.userAgent });
-bridge.onclose = () => { stopAll("edgeflow closed"); window.close(); };
-bridge.onmessage = async (e) => {
-  let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+bridge.start({
+  open: () => tell({ t: "hello", ua: navigator.userAgent }),
+  close: () => { stopAll("edgeflow closed"); window.close(); },
+  message: onBridge,
+});
+async function onBridge(data) {
+  let m; try { m = JSON.parse(data); } catch (_) { return; }
   if (m.t === "config") {
     cfg = m;
     key = EF.pairingKey(m.code);
@@ -95,16 +135,58 @@ bridge.onmessage = async (e) => {
   } else if (m.t === "code") {
     key = EF.pairingKey(m.code);
   }
-};
+}
+
+/* The Android app can't hand its screen to a web page directly: it serves the
+ * latest screen as a JPEG at /frame, and this draws each one on a canvas whose
+ * stream goes to the viewers. */
+function frameStream() {
+  const canvas = document.createElement("canvas");
+  canvas.width = cfg.w || 1280;
+  canvas.height = cfg.h || 800;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const s = canvas.captureStream(0);
+  const track = s.getVideoTracks()[0];
+  let seq = 0, running = true, last = 0;
+  const push = () => { last = Date.now(); if (track.requestFrame) track.requestFrame(); };
+  (async () => {
+    while (running) {
+      try {
+        const r = await fetch(`/frame?t=${TOK}&after=${seq}`);
+        if (r.status === 200) {
+          seq = Number(r.headers.get("X-Seq")) || seq + 1;
+          const bmp = await createImageBitmap(await r.blob());
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width; canvas.height = bmp.height;
+            if (cfg) { cfg.w = bmp.width; cfg.h = bmp.height; }
+          }
+          ctx.drawImage(bmp, 0, 0);
+          if (bmp.close) bmp.close();
+          push();
+        } else {
+          if (Date.now() - last > 1000) push();      // a still screen keeps the stream alive
+          if (r.status !== 204) await sleep(300);
+        }
+      } catch (_) {
+        await sleep(500);
+      }
+    }
+  })();
+  s.halt = () => { running = false; };
+  return Promise.resolve(s);
+}
 
 async function capture() {
   if (stream) return stream;
   if (capturing) return capturing;
-  capturing = navigator.mediaDevices.getDisplayMedia({
+  const source = cfg && cfg.source === "frames" ? frameStream() : navigator.mediaDevices.getDisplayMedia({
     video: { displaySurface: "monitor", frameRate: { ideal: 30, max: 30 } },
     audio: false, monitorTypeSurfaces: "include", selfBrowserSurface: "include",
     surfaceSwitching: "exclude", systemAudio: "exclude",
-  }).then((s) => {
+  });
+  capturing = source.then((s) => {
     stream = s;
     const t = s.getVideoTracks()[0];
     try { t.contentHint = "detail"; } catch (_) {}
@@ -120,7 +202,11 @@ async function capture() {
   return capturing;
 }
 function release() {
-  if (stream) { stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); stream = null; }
+  if (stream) {
+    if (stream.halt) stream.halt();
+    stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    stream = null;
+  }
 }
 
 function online(which, on) {

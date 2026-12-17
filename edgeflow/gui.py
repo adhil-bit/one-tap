@@ -906,6 +906,25 @@ def run() -> int:
     join_btn = Pill(left, "Connect", width=140, height=40)
     join_btn.pack(anchor="w")
 
+    def open_remote_viewer() -> None:
+        # the viewer page that ships with the app works offline from disk; a
+        # viewer_url in the config (e.g. the GitHub Pages copy) wins
+        import pathlib
+        import webbrowser
+        from .internet import WEB_DIR
+        url = cfg.get("viewer_url") or ""
+        page = pathlib.Path(WEB_DIR, "index.html")
+        if not url and page.exists():
+            url = page.resolve().as_uri()
+        webbrowser.open(url or "https://adhil-bit.github.io/one-tap/")
+
+    label(left, "FROM ANYWHERE", "small", MUTED).pack(anchor="w", pady=(22, 0))
+    autowrap(label(left, "See and control another PC, a tablet or a phone over the "
+                         "internet: turn on \"from anywhere\" on that device, then type "
+                         "its ID and code in the viewer.", "small", MUTED)).pack(
+        anchor="w", fill="x", pady=(2, 8))
+    link(left, "Open remote viewer", open_remote_viewer).pack(anchor="w")
+
     fh = tk.Frame(right, background=CARD)
     fh.pack(fill="x")
     label(fh, "PCs on this Wi-Fi", "h2").pack(side="left")
