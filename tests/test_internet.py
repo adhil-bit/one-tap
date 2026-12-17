@@ -7,6 +7,7 @@ viewer is web/index.html in a second (headless) Chrome.
 """
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -436,6 +437,11 @@ class TestPublicSignaling(unittest.TestCase):
                           + repr(pg.evaluate("window.__ef.sigLog")), file=sys.stderr)
                     print("EFDEBUG PC: " + " / ".join(l for l in lines if "internet" in l)[-2500:],
                           file=sys.stderr)
+                    sig = " ".join(pg.evaluate("window.__ef.sigLog"))
+                    if re.search(r"offer sent false \((429|5\d\d)\)", sig):
+                        # the free public service refused this runner (rate limit or
+                        # outage): an outside condition, not a bug in edgeflow
+                        self.skipTest("public ntfy.sh refused the runner: " + sig)
                     self.fail("not connected: " + pg.inner_text("#msg"))
                 pg.wait_for_function("video.videoWidth > 0", timeout=20000)
                 pg.mouse.click(640, 360)

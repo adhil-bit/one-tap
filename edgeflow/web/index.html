@@ -241,7 +241,7 @@ async function start() {
         sigLog.push("ntfy: open as " + myTopic);
         const ok = await nt.publish(EF.topic(id), { type: "OFFER", src: myTopic, payload });
         if (stale()) return;
-        sigLog.push("ntfy: offer sent " + ok);
+        sigLog.push("ntfy: offer sent " + ok + (ok ? "" : " (" + nt.lastStatus + ")"));
         reached++; if (!answered) say("Asking the PC…", "busy");
       },
       onmessage: (m) => onAnswer(m, "ntfy"),

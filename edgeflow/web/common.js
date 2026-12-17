@@ -278,8 +278,9 @@
       try {
         const r = await fetch(`${this.base}/${topic}?cache=no&firebase=no`,
           { method: "POST", body: await EF.pack(obj) });
+        this.lastStatus = r.status;
         return r.ok;
-      } catch (_) { return false; }
+      } catch (e) { this.lastStatus = "network: " + (e && e.message || e); return false; }
     }
     close() { this.closed = true; try { this.ws && this.ws.close(); } catch (_) {} }
   }
