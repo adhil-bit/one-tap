@@ -17,7 +17,8 @@ jobs:
             head -c 300 /tmp/body; echo
           done
       - name: ntfy.sh subscribe (websocket upgrade)
-        run: curl -s -o /dev/null -w "%{http_code}\n" --max-time 5 -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" "https://ntfy.sh/edgeflow-probe/ws" || true
+        run: |
+          curl -s -o /dev/null -w "%{http_code}\n" --max-time 5 -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" "https://ntfy.sh/edgeflow-probe/ws" || true
       - name: PeerJS cloud server
         run: |
           curl -s -D - "https://0.peerjs.com/peerjs/id?ts=1" -o /tmp/id | grep -iE "^HTTP|access-control" ; cat /tmp/id; echo
