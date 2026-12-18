@@ -140,6 +140,7 @@ let answered = false, expired = false, runId = 0;
 // stops answering, fails, or whose picture freezes is rebuilt automatically
 let healing = false, healTries = 0, healT = null, watchT = null, lastPong = 0, pingN = 0;
 let pongFrames = -1, frameMark = null, discT = null, pongSeen = false;
+let lastInputAt = 0, vw = null;           // picture watch: what moved, and when
 let cursor = { x: -1, y: -1 }, lastTry = null;
 
 function say(text, kind) { const m = $("msg"); m.textContent = text || ""; m.className = kind || ""; }
@@ -292,7 +293,7 @@ const sigLog = [];
 function goLive() {
   live = true;
   healing = false; healTries = 0; clearTimeout(healT);
-  lastPong = Date.now(); pongFrames = -1; frameMark = null; pongSeen = false;
+  lastPong = Date.now(); pongFrames = -1; frameMark = null; pongSeen = false; vw = null;
   clearInterval(watchT);
   watchT = setInterval(watch, 2000);
   clearTimeout(timer);
@@ -324,14 +325,50 @@ async function watch() {
   const now = Date.now();
   // (an older PC app never answers pings: only judge PCs that do)
   if (pongSeen && now - lastPong > 10000) return heal("no reply from the PC");
-  // frozen picture: the PC keeps sending frames but none arrive here
-  if (pongFrames >= 0) {
-    let got = 0;
-    try { (await pc.getStats()).forEach((r) => {
-      if (r.type === "inbound-rtp" && (r.kind === "video" || r.mediaType === "video")) got = Math.max(got, r.framesDecoded || 0);
-    }); } catch (_) { return; }
-    if (!frameMark || got !== frameMark.got) frameMark = { got, sent: pongFrames, at: now };
-    else if (pongFrames - frameMark.sent > 15 && now - frameMark.at > 8000) return heal("picture froze");
+  await watchPicture(now);
+}
+
+/** The picture can stop at three places; each has its own repair:
+ *  frames stop arriving (PC side / network) -> ask the PC for a fresh
+ *  picture, then reconnect; frames arrive but aren't decoded -> reconnect;
+ *  frames are decoded but the <video> stopped drawing them -> re-attach it. */
+async function watchPicture(now) {
+  let recv = 0, dec = 0;
+  try { (await pc.getStats()).forEach((r) => {
+    if (r.type === "inbound-rtp" && (r.kind === "video" || r.mediaType === "video")) {
+      recv = Math.max(recv, r.framesReceived || 0); dec = Math.max(dec, r.framesDecoded || 0); }
+  }); } catch (_) { return; }
+  if (!live || healing) return;
+  const shown = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality().totalVideoFrames : -1;
+  if (video.paused && video.srcObject) video.play().catch(() => {});
+  if (!vw) { vw = { recv, dec, shown, sent: pongFrames, recvAt: now, decAt: now, shownAt: now, asked: 0, fixed: 0 }; return; }
+  if (recv !== vw.recv) { vw.recv = recv; vw.recvAt = now; vw.asked = 0; vw.sent = pongFrames; }
+  if (dec !== vw.dec) { vw.dec = dec; vw.decAt = now; }
+  if (shown !== vw.shown) { vw.shown = shown; vw.shownAt = now; vw.fixed = 0; }
+
+  // decoded but not drawn
+  if (shown >= 0 && now - vw.decAt < 2500 && now - vw.shownAt > 3000) {
+    if (!vw.fixed) {
+      vw.fixed = now;
+      sigLog.push("picture: re-attaching the video");
+      const so = video.srcObject; video.srcObject = null; video.srcObject = so; video.play().catch(() => {});
+      return;
+    }
+    if (now - vw.fixed > 6000) return heal("picture not drawn");
+  }
+  // received but not decoded
+  if (now - vw.recvAt < 2500 && now - vw.decAt > 4000) return heal("decoder stuck");
+  // nothing arriving although the screen should be changing: we sent input,
+  // or the PC says it keeps sending frames
+  const changing = now - lastInputAt < 8000 || (pongFrames >= 0 && vw.sent >= 0 && pongFrames - vw.sent > 15);
+  if (now - vw.recvAt > 4000 && changing) {
+    if (!vw.asked) {
+      vw.asked = now;
+      sigLog.push("picture: asking the PC for a fresh one");
+      if (dc && dc.readyState === "open") { try { dc.send(JSON.stringify({ t: "refresh" })); } catch (_) {} }
+      return;
+    }
+    if (now - vw.asked > 6000) return heal("picture froze");
   }
 }
 
@@ -409,6 +446,7 @@ function onData(data) {
 // ------------------------------------------------------------- sending
 function send(obj) {
   if (!dc || dc.readyState !== "open" || viewOnly) return;
+  lastInputAt = Date.now();
   try { dc.send(JSON.stringify(obj)); } catch (_) {}
 }
 const ev = (e) => send({ ev: e });

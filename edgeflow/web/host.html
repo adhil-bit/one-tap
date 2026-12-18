@@ -353,7 +353,10 @@ async function onOffer(src, p, via) {
       if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}];
       prm.encodings[0].maxBitrate = cfg.bitrate || 3000000;
       prm.encodings[0].maxFramerate = 30;
-      prm.degradationPreference = "maintain-resolution";
+      // on a slow or lossy link (mobile data) keep the picture moving and let it
+      // get softer: "maintain-resolution" let the frame rate fall to ~0 there,
+      // so the viewer's picture looked frozen while taps still worked
+      prm.degradationPreference = "balanced";
       await sender.setParameters(prm);
     } catch (_) {}
   }
@@ -370,6 +373,11 @@ function onInput(src, data) {
   if (!v || !cfg) return;
   let m; try { m = JSON.parse(data); } catch (_) { return; }
   v.seen = Date.now();
+  if (m && m.t === "refresh") {          // the viewer's picture stopped moving
+    log("viewer asked for a fresh picture");
+    refresh(v).catch((err) => log("refresh failed: " + err));
+    return;
+  }
   if (m && m.t === "ping") {
     // keep-alive: say how many video frames went out, so the viewer can tell
     // a frozen picture (frames sent, none arriving) from a screen that's still
@@ -382,6 +390,25 @@ function onInput(src, data) {
   if (cfg.mode !== "control") return;
   if (m && typeof m.text === "string") tell({ t: "text", vid: src, text: m.text.slice(0, 2000) });
   else if (m && m.ev && typeof m.ev === "object") tell({ t: "in", vid: src, ev: m.ev });
+}
+
+/** Restart the video to a viewer: a new capture if ours died, then a fresh
+ * encoder (taking the track off and back on starts with a full keyframe). */
+async function refresh(v) {
+  let t = stream && stream.getVideoTracks()[0];
+  if (!t || t.readyState === "ended" || t.muted) {
+    log("screen capture stalled - capturing again");
+    release();
+    const s = await capture();
+    t = s.getVideoTracks()[0];
+    for (const other of viewers.values()) {
+      for (const snd of other.pc.getSenders()) { try { await snd.replaceTrack(t); } catch (_) {} }
+    }
+    return;
+  }
+  for (const snd of v.pc.getSenders()) {
+    try { await snd.replaceTrack(null); await snd.replaceTrack(t); } catch (_) {}
+  }
 }
 
 async function framesSent(pc) {

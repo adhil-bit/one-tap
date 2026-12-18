@@ -423,6 +423,41 @@ class TestTabletHost(unittest.TestCase):
                 "&ice=none&auto=1&name=ubuntu-laptop")
         return pg
 
+    def _live(self, pg):
+        pg.wait_for_function("window.__ef && window.__ef.live", timeout=25000)
+        pg.wait_for_function("video.videoWidth > 0", timeout=15000)
+
+    def test_frozen_picture_is_restarted_without_reconnecting(self):
+        """The sending side quietly stops sending video (what a viewer on mobile
+        data saw: taps worked, picture stuck). The viewer notices after a tap
+        and gets a fresh picture from the same connection."""
+        pg = self.viewer()
+        self._live(pg)
+        time.sleep(1)
+        self.host_page.evaluate("""async () => {
+            for (const v of viewers.values()) for (const s of v.pc.getSenders()) await s.replaceTrack(null); }""")
+        time.sleep(1)
+        f0 = pg.evaluate("video.getVideoPlaybackQuality().totalVideoFrames")
+        pg.mouse.click(400, 300)                       # the user taps: the screen should change
+        pg.wait_for_function("window.__ef.sigLog.some(l => l.includes('fresh'))", timeout=12000)
+        pg.wait_for_function(f"video.getVideoPlaybackQuality().totalVideoFrames > {f0 + 10}", timeout=10000)
+        log = pg.evaluate("window.__ef.sigLog")
+        self.assertFalse(any(l.startswith("reconnect") for l in log), log)
+        self.assertTrue(any("fresh picture" in str(e.get("msg", "")) for e in self.tab.of("log")))
+
+    def test_video_that_stops_drawing_is_reattached(self):
+        pg = self.viewer()
+        self._live(pg)
+        # the element reports no new painted frames although frames are decoded
+        pg.evaluate("""() => { const q = video.getVideoPlaybackQuality.bind(video); let n = null;
+            video.getVideoPlaybackQuality = () => { const r = q(); if (n === null) n = r.totalVideoFrames;
+                return window.__stuck ? { totalVideoFrames: n } : r; }; window.__stuck = true; }""")
+        pg.wait_for_function("window.__ef.sigLog.some(l => l.includes('re-attaching'))", timeout=12000)
+        pg.evaluate("window.__stuck = false")
+        time.sleep(4)
+        log = pg.evaluate("window.__ef.sigLog")
+        self.assertFalse(any(l.startswith("reconnect") for l in log), log)
+
     def test_laptop_sees_and_controls_the_tablet(self):
         pg = self.viewer()
         pg.wait_for_function("window.__ef && window.__ef.live", timeout=25000)
