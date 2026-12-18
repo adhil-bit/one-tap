@@ -339,6 +339,25 @@ class TestInternetEndToEnd(unittest.TestCase):
         pg.wait_for_function("document.getElementById('msg').className === 'err'", timeout=25000)
         self.assertIn("mqtt ok", pg.inner_text("#msg"))
 
+    def test_dead_link_reconnects_by_itself(self):
+        """The phone's link dies mid-session (network change, NAT timeout): the
+        viewer notices the PC stopped answering its pings and reconnects."""
+        pg = self.open()
+        self.live(pg)
+        pg.wait_for_function("window.__ef.sigLog.length > 0")
+        time.sleep(3)                                   # a pong or two first
+        pg.evaluate("window.__ef.pc.close()")           # dies without any event
+        pg.wait_for_function("window.__ef.sigLog.some(l => l.startsWith('reconnect:'))",
+                             timeout=20000)
+        pg.wait_for_function("window.__ef.live && !window.__ef.healing", timeout=30000)
+        pg.wait_for_function("document.getElementById('video').videoWidth > 0", timeout=15000)
+        # the dead viewer is cleared from the PC, the new one stays
+        self.assertTrue(wait_for(lambda: len(self.agent.screen_viewers()) == 1, 30),
+                        self.agent.screen_viewers())
+        self.be.injected.clear()
+        pg.mouse.click(640, 360)
+        self.assertTrue(wait_for(lambda: any(e.kind == "b" for e in self.be.injected), 5))
+
     def test_view_only_ignores_input(self):
         self.agent.set_screen_mode("view")
         pg = self.open()

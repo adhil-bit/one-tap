@@ -136,13 +136,17 @@ $("remember").checked = store.get("forget") !== "1";
 // ------------------------------------------------------------- connecting
 let sig = null, nt = null, mq = [], pc = null, dc = null, timer = null, pcName = "", viewOnly = false, live = false;
 let answered = false, expired = false, runId = 0;
+// self-healing: while a session is on, the PC is pinged every 2 s; a link that
+// stops answering, fails, or whose picture freezes is rebuilt automatically
+let healing = false, healTries = 0, healT = null, watchT = null, lastPong = 0, pingN = 0;
+let pongFrames = -1, frameMark = null, discT = null, pongSeen = false;
 let cursor = { x: -1, y: -1 }, lastTry = null;
 
 function say(text, kind) { const m = $("msg"); m.textContent = text || ""; m.className = kind || ""; }
 
 $("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
 $("bAgain").addEventListener("click", () => { if (lastTry) start(); });
-$("bBack").addEventListener("click", () => { cleanup(); showConnect(); });
+$("bBack").addEventListener("click", () => { healing = false; clearTimeout(healT); cleanup(); showConnect(); });
 
 function deviceName() {
   const ua = navigator.userAgent;
@@ -152,18 +156,19 @@ function deviceName() {
 }
 
 async function start() {
+  clearTimeout(healT);
   const id = EF.cleanId($("pcid").value), code = $("code").value;
   if (id.length < 6) return say("Type the PC ID shown in edgeflow on the PC.", "err");
   if (EF.normCode(code).length < 6) return say("Type the pairing code (6+ letters or digits).", "err");
   if ($("remember").checked) { store.set("id", id); store.set("code", code); store.set("forget", ""); }
   else { store.set("id", id); store.set("code", ""); store.set("forget", "1"); }
   lastTry = { id, code };
-  cleanup();
+  cleanup(healing);                    // reconnecting: the last picture stays up
   const run = ++runId;                 // callbacks of an older attempt do nothing
-  sigLog.length = 0;
+  if (!healing) sigLog.length = 0;
   const stale = () => run !== runId;
   $("go").disabled = true;
-  say("Finding your PC…", "busy");
+  if (!healing) say("Finding your PC…", "busy");
   $("banner").style.display = "none";
   const key = EF.pairingKey(code);
 
@@ -180,12 +185,16 @@ async function start() {
       const r = await EF.route(pc);
       if (r) route = r;
       renderPill();
+    } else if (st === "failed" && live) {
+      heal("link failed");
     } else if (st === "failed") {
       fail(live ? "Connection lost" : "Couldn't reach the PC",
         live ? "The link to the PC dropped." :
         "Both networks block direct connections. On the PC, add a relay (Relay link on its Access from anywhere card).");
     } else if (st === "disconnected" && live) {
       $("pill").textContent = "Reconnecting…";
+      clearTimeout(discT);
+      discT = setTimeout(() => { if (live && pc && pc.connectionState !== "connected") heal("link lost"); }, 5000);
     }
   };
   await pc.setLocalDescription(await pc.createOffer());
@@ -282,6 +291,10 @@ let route = "";
 const sigLog = [];
 function goLive() {
   live = true;
+  healing = false; healTries = 0; clearTimeout(healT);
+  lastPong = Date.now(); pongFrames = -1; frameMark = null; pongSeen = false;
+  clearInterval(watchT);
+  watchT = setInterval(watch, 2000);
   clearTimeout(timer);
   if (sig) { sig.close(); sig = null; }          // the introduction is done
   if (nt) { nt.close(); nt = null; }
@@ -303,8 +316,49 @@ function renderPill() {
   $("pill").textContent = bits.join("  ·  ");
 }
 
+/** Every 2 s while connected: ping the PC and check the link is really alive. */
+async function watch() {
+  if (!live || healing || !pc) return;
+  if (document.visibilityState !== "visible") return;     // timers sleep in the background
+  if (dc && dc.readyState === "open") { try { dc.send(JSON.stringify({ t: "ping", n: ++pingN })); } catch (_) {} }
+  const now = Date.now();
+  // (an older PC app never answers pings: only judge PCs that do)
+  if (pongSeen && now - lastPong > 10000) return heal("no reply from the PC");
+  // frozen picture: the PC keeps sending frames but none arrive here
+  if (pongFrames >= 0) {
+    let got = 0;
+    try { (await pc.getStats()).forEach((r) => {
+      if (r.type === "inbound-rtp" && (r.kind === "video" || r.mediaType === "video")) got = Math.max(got, r.framesDecoded || 0);
+    }); } catch (_) { return; }
+    if (!frameMark || got !== frameMark.got) frameMark = { got, sent: pongFrames, at: now };
+    else if (pongFrames - frameMark.sent > 15 && now - frameMark.at > 8000) return heal("picture froze");
+  }
+}
+
+/** Rebuild the connection quietly, keeping the last picture on screen. */
+function heal(why) {
+  if (healing && healT) return;
+  if (!lastTry) return;
+  healing = true;
+  sigLog.push("reconnect: " + why);
+  clearInterval(watchT); clearTimeout(discT);
+  releaseAll();
+  $("pill").textContent = healTries ? `Reconnecting… (try ${healTries + 1})` : "Reconnecting…";
+  cleanup(true);
+  const wait = healTries === 0 ? 0 : Math.min(15000, 1000 * 2 ** Math.min(healTries, 4));
+  healTries++;
+  healT = setTimeout(() => { healT = null; start(); }, wait);
+}
+
 function fail(title, text) {
   clearTimeout(timer);
+  // while reconnecting, keep trying unless the PC refused on purpose
+  if (healing && healTries < 30 && !/pairing code|turned off|ended|prove/i.test(text)) {
+    healT = null;
+    heal(title);
+    return;
+  }
+  if (healing) { healing = false; live = true; }        // give up: show the banner over the old picture
   $("go").disabled = false;
   if (live) {
     $("bTitle").textContent = title; $("bText").textContent = text; $("banner").style.display = "flex";
@@ -326,6 +380,7 @@ function routesSeen() {
 
 function cleanup(keepView) {
   runId++;
+  if (!keepView || !healing) { clearInterval(watchT); clearTimeout(discT); }
   clearTimeout(timer);
   if (sig) { try { sig.close(); } catch (_) {} sig = null; }
   if (nt) { try { nt.close(); } catch (_) {} nt = null; }
@@ -345,7 +400,8 @@ function showConnect() {
 
 function onData(data) {
   let m; try { m = JSON.parse(data); } catch (_) { return; }
-  if (m.t === "cursor") { cursor = { x: m.x, y: m.y }; }
+  if (m.t === "pong") { lastPong = Date.now(); pongSeen = true; if (typeof m.f === "number") pongFrames = m.f; }
+  else if (m.t === "cursor") { cursor = { x: m.x, y: m.y }; }
   else if (m.t === "mode") { viewOnly = m.mode === "view"; renderPill(); }
   else if (m.t === "bye") { fail("Session ended", m.why || "The PC ended the session."); }
 }
@@ -635,7 +691,12 @@ for (const [label, k] of [["Esc", "KEY_ESC"], ["Tab", "KEY_TAB"], ["←", "KEY_L
 }
 
 // ---------------------------------------------------------------- toolbar
-$("bClose").addEventListener("click", () => { releaseAll(); cleanup(); showConnect(); });
+$("bClose").addEventListener("click", () => {
+  healing = false; clearTimeout(healT); releaseAll(); cleanup(); showConnect(); });
+// back from the background (screen off, other app): the link may have died meanwhile
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && live) lastPong = Math.min(lastPong, Date.now() - 6000);
+});
 $("bFull").addEventListener("click", () => {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   else (document.documentElement.requestFullscreen ? document.documentElement.requestFullscreen() : Promise.reject())
@@ -649,7 +710,7 @@ addEventListener("pagehide", () => { releaseAll(); cleanup(); });
 
 // tests and app links can connect straight away
 if (P.get("auto") === "1" && EF.cleanId($("pcid").value) && $("code").value) start();
-window.__ef = { sigLog, get live() { return live; }, get route() { return route; }, get viewOnly() { return viewOnly; },
+window.__ef = { get pc() { return pc; }, get healing() { return healing; }, sigLog, get live() { return live; }, get route() { return route; }, get viewOnly() { return viewOnly; },
                 move, btn, key, scroll, sendText, tapKey };
 </script>
 </body>

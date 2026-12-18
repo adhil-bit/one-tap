@@ -367,11 +367,41 @@ async function onOffer(src, p, via) {
 
 function onInput(src, data) {
   const v = viewers.get(src);
-  if (!v || !cfg || cfg.mode !== "control") return;
+  if (!v || !cfg) return;
   let m; try { m = JSON.parse(data); } catch (_) { return; }
+  v.seen = Date.now();
+  if (m && m.t === "ping") {
+    // keep-alive: say how many video frames went out, so the viewer can tell
+    // a frozen picture (frames sent, none arriving) from a screen that's still
+    v.pings = (v.pings || 0) + 1;
+    framesSent(v.pc).then((f) => {
+      if (v.dc && v.dc.readyState === "open") { try { v.dc.send(JSON.stringify({ t: "pong", n: m.n, f })); } catch (_) {} }
+    });
+    return;
+  }
+  if (cfg.mode !== "control") return;
   if (m && typeof m.text === "string") tell({ t: "text", vid: src, text: m.text.slice(0, 2000) });
   else if (m && m.ev && typeof m.ev === "object") tell({ t: "in", vid: src, ev: m.ev });
 }
+
+async function framesSent(pc) {
+  let n = -1;
+  try {
+    (await pc.getStats()).forEach((r) => {
+      if (r.type === "outbound-rtp" && (r.kind === "video" || r.mediaType === "video")) n = Math.max(n, r.framesSent || 0);
+    });
+  } catch (_) {}
+  return n;
+}
+
+// a viewer that pinged before and then went quiet for 20 s is gone (its phone
+// lost the network or slept): free its place so it can come back at once
+setInterval(() => {
+  const now = Date.now();
+  for (const [src, v] of viewers) {
+    if (v.connected && v.pings && now - (v.seen || now) > 20000) drop(src, "");
+  }
+}, 5000);
 
 function broadcast(obj) {
   const s = JSON.stringify(obj);
