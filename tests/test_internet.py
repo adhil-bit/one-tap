@@ -358,6 +358,17 @@ class TestInternetEndToEnd(unittest.TestCase):
         pg.mouse.click(640, 360)
         self.assertTrue(wait_for(lambda: any(e.kind == "b" for e in self.be.injected), 5))
 
+    def test_reconnect_button(self):
+        pg = self.open()
+        self.live(pg)
+        pg.click("#bRe")
+        pg.wait_for_function("window.__ef.sigLog.some(l => l === 'reconnect: you asked')", timeout=5000)
+        pg.wait_for_function("window.__ef.live && !window.__ef.healing", timeout=25000)
+        pg.wait_for_function("document.getElementById('video').videoWidth > 0", timeout=15000)
+        self.assertFalse(pg.evaluate("document.getElementById('bRe').classList.contains('spin')"))
+        self.assertTrue(wait_for(lambda: len(self.agent.screen_viewers()) == 1, 30),
+                        self.agent.screen_viewers())
+
     def test_view_only_ignores_input(self):
         self.agent.set_screen_mode("view")
         pg = self.open()

@@ -44,6 +44,10 @@
   .chip { background:var(--chip); color:#fff; border:0; border-radius:18px; padding:8px 14px; font-size:14px;
           min-height:40px; cursor:pointer; white-space:nowrap; backdrop-filter:blur(6px); }
   .chip.on { background:var(--accent); }
+  #bRe { font-size:18px; line-height:1; padding:6px 13px; }
+  #bRe.spin span { display:inline-block; animation:efspin 1s linear infinite; }
+  @keyframes efspin { to { transform:rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { #bRe.spin span { animation:none; } }
   #top { position:absolute; left:12px; top:calc(10px + env(safe-area-inset-top)); display:flex; flex-direction:column;
          gap:8px; align-items:flex-start; pointer-events:none; }
   #pill { font-size:12.5px; min-height:0; padding:6px 12px; }
@@ -91,6 +95,7 @@
     <div id="keys"></div>
     <div id="bar">
       <button class="chip" id="bClose">✕ Close</button>
+      <button class="chip" id="bRe" aria-label="Reconnect" title="Reconnect"><span>⟳</span></button>
       <button class="chip" id="bKb">⌨ Keyboard</button>
       <button class="chip" id="bMode">👆 Touch</button>
       <button class="chip" id="bFit" style="display:none">Fit screen</button>
@@ -293,6 +298,7 @@ const sigLog = [];
 function goLive() {
   live = true;
   healing = false; healTries = 0; clearTimeout(healT);
+  $("bRe").classList.remove("spin");
   lastPong = Date.now(); pongFrames = -1; frameMark = null; pongSeen = false; vw = null;
   clearInterval(watchT);
   watchT = setInterval(watch, 2000);
@@ -377,6 +383,7 @@ function heal(why) {
   if (healing && healT) return;
   if (!lastTry) return;
   healing = true;
+  $("bRe").classList.add("spin");
   sigLog.push("reconnect: " + why);
   clearInterval(watchT); clearTimeout(discT);
   releaseAll();
@@ -395,7 +402,7 @@ function fail(title, text) {
     heal(title);
     return;
   }
-  if (healing) { healing = false; live = true; }        // give up: show the banner over the old picture
+  if (healing) { healing = false; live = true; $("bRe").classList.remove("spin"); }        // give up: show the banner over the old picture
   $("go").disabled = false;
   if (live) {
     $("bTitle").textContent = title; $("bText").textContent = text; $("banner").style.display = "flex";
@@ -729,6 +736,13 @@ for (const [label, k] of [["Esc", "KEY_ESC"], ["Tab", "KEY_TAB"], ["←", "KEY_L
 }
 
 // ---------------------------------------------------------------- toolbar
+// ⟳: rebuild the connection now (the picture stays until the new one comes)
+$("bRe").addEventListener("click", () => {
+  if (!lastTry) return;
+  healTries = 0;
+  if (healing) { clearTimeout(healT); healT = null; start(); return; }
+  heal("you asked");
+});
 $("bClose").addEventListener("click", () => {
   healing = false; clearTimeout(healT); releaseAll(); cleanup(); showConnect(); });
 // back from the background (screen off, other app): the link may have died meanwhile
