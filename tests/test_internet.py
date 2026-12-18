@@ -28,7 +28,7 @@ from edgeflow.agent import Agent  # noqa: E402
 from edgeflow.backends.base import FakeBackend  # noqa: E402
 from edgeflow.layout import Layout  # noqa: E402
 from edgeflow.transport import PeerInfo  # noqa: E402
-from peerjs_mock import MockNtfy, MockPeerServer  # noqa: E402
+from peerjs_mock import MockMqtt, MockNtfy, MockPeerServer  # noqa: E402
 from android_bridge_mock import MockAndroidBridge  # noqa: E402
 
 CHROME = os.environ.get("EDGEFLOW_BROWSER") or I.find_browser()
@@ -196,6 +196,7 @@ class TestInternetEndToEnd(unittest.TestCase):
         os.environ["HOME"] = cls.tmp                     # own browser profile
         cls.sig = MockPeerServer().start()
         cls.ntfy = MockNtfy().start()
+        cls.mqtt = MockMqtt().start()
         cls.be = FakeBackend(1920, 1080)
         cls.agent = Agent(PeerInfo("h", "ubuntu-laptop", "linux", 1920, 1080), cls.be, CODE,
                           port=0, cert_dir=cls.tmp)
@@ -204,7 +205,7 @@ class TestInternetEndToEnd(unittest.TestCase):
         cls.agent.start_host(Layout(1920, 1080))
         cls.host = cls.agent.start_internet(
             {"internet_id": PC_ID, "internet_stun": False,
-             "ntfy_url": f"http://127.0.0.1:{cls.ntfy.port}"},
+             "ntfy_url": f"http://127.0.0.1:{cls.ntfy.port}", "mqtt_urls": [cls.mqtt.url]},
             signal={"host": "127.0.0.1", "port": cls.sig.port, "path": "/", "secure": False,
                     "key": "peerjs"})
         assert wait_for(lambda: cls.host.state == "online", 30), (cls.host.state, cls.host.message)
@@ -219,19 +220,20 @@ class TestInternetEndToEnd(unittest.TestCase):
         cls.agent.stop()
         cls.sig.stop()
         cls.ntfy.stop()
+        cls.mqtt.stop()
 
     def setUp(self):
         self.agent.set_screen_mode("control")
         self.be.injected.clear()
 
-    def open(self, code=CODE, pc_id=PC_ID, touch=False, via="peerjs,ntfy"):
+    def open(self, code=CODE, pc_id=PC_ID, touch=False, via="peerjs,ntfy,mqtt"):
         ctx = self.browser.new_context(viewport={"width": 1280, "height": 720}, has_touch=touch,
                                        is_mobile=touch)
         pg = ctx.new_page()
         self.addCleanup(ctx.close)
         pg.goto(f"file://{I.WEB_DIR}/index.html#id={pc_id}&code={code}"
                 f"&signal=ws://127.0.0.1:{self.sig.port}&ntfy=http://127.0.0.1:{self.ntfy.port}"
-                f"&via={via}&ice=none&auto=1")
+                f"&mqtt={self.mqtt.url}&via={via}&ice=none&auto=1")
         return pg
 
     def live(self, pg):
@@ -281,8 +283,8 @@ class TestInternetEndToEnd(unittest.TestCase):
         self.assertTrue(wait_for(lambda: any(e.kind == "b" and e.btn == 3 for e in self.be.injected), 4))
 
     def test_each_introduction_service_works_alone(self):
-        """PeerJS or ntfy.sh can be down: either one is enough."""
-        for via in ("peerjs", "ntfy"):
+        """PeerJS, ntfy.sh or the MQTT brokers can be down: any one is enough."""
+        for via in ("peerjs", "ntfy", "mqtt"):
             pg = self.open(via=via)
             self.live(pg)
             log = pg.evaluate("window.__ef.sigLog")
@@ -294,14 +296,48 @@ class TestInternetEndToEnd(unittest.TestCase):
         sizes = [len(b) for _t, b in self.ntfy.published]
         self.assertTrue(sizes and max(sizes) < 4096, sizes)
 
-    def test_offer_sent_both_ways_is_answered_once(self):
+    def test_offer_sent_every_way_is_answered_once_on_every_way(self):
+        """The PC handles the first copy of the offer only, but answers on all
+        three routes: on mobile data one route can work in one direction only."""
         n0 = len([m for m in self.sig.log if m["type"] == "ANSWER"])
-        k0 = len(self.ntfy.published)
+        k0, q0 = len(self.ntfy.published), len(self.mqtt.published)
         pg = self.open()
         self.live(pg)
         answers = len([m for m in self.sig.log if m["type"] == "ANSWER"]) - n0
         ntfy_answers = len([t for t, _b in self.ntfy.published[k0:] if t.startswith("edgeflow-v-")])
-        self.assertEqual(answers + ntfy_answers, 1)
+        mqtt_answers = len([t for t, _b in self.mqtt.published[q0:] if t.startswith("edgeflow/v1/edgeflow-v-")])
+        self.assertEqual((answers, ntfy_answers, mqtt_answers), (1, 1, 1))
+        self.assertTrue(wait_for(lambda: len(self.agent.screen_viewers()) == 1, 5))
+
+    def test_offer_one_way_answer_another(self):
+        """The offer gets through only by ntfy and the answer only by MQTT (as
+        when a mobile network blocks a service one way): it still connects."""
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 720})
+        self.addCleanup(ctx.close)
+        pg = ctx.new_page()
+        pg.goto(f"file://{I.WEB_DIR}/index.html#id={PC_ID}&code={CODE}"
+                f"&ntfy=http://127.0.0.1:{self.ntfy.port}&mqtt={self.mqtt.url}"
+                "&via=ntfy,mqtt&ice=none")
+        pg.evaluate("""() => {
+            const pub = EF.Mqtt.prototype.publish;          // no offer by MQTT
+            EF.Mqtt.prototype.publish = function (t, o) {
+                return o && o.type === 'OFFER' ? Promise.resolve(false) : pub.call(this, t, o); };
+            const conn = EF.Ntfy.prototype.connect;         // no answer by ntfy
+            EF.Ntfy.prototype.connect = function () {
+                const on = this.h.onmessage;
+                this.h.onmessage = (m) => { if (m.type !== 'ANSWER') on && on(m); };
+                this.connect = conn; return conn.call(this); };
+        }""")
+        pg.click("#go")
+        self.live(pg)
+        log = " ".join(pg.evaluate("window.__ef.sigLog"))
+        self.assertIn("mqtt: ANSWER", log)
+        self.assertNotIn("ntfy: ANSWER", log)
+
+    def test_no_answer_says_which_routes_this_device_reached(self):
+        pg = self.open(pc_id="123123123", via="mqtt")
+        pg.wait_for_function("document.getElementById('msg').className === 'err'", timeout=25000)
+        self.assertIn("mqtt ok", pg.inner_text("#msg"))
 
     def test_view_only_ignores_input(self):
         self.agent.set_screen_mode("view")

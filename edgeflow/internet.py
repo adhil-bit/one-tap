@@ -394,7 +394,8 @@ class InternetHost:
                 "name": self.agent.me.name, "mode": self.mode, "ice": ice_servers(self.cfg),
                 "signal": self.signal or None, "w": w, "h": h, "probe": True,
                 "ntfy": self.cfg.get("ntfy_url") or None,
-                "transports": self.cfg.get("internet_transports") or ["peerjs", "ntfy"],
+                "mqtt": self.cfg.get("mqtt_urls") or None,
+                "transports": self.cfg.get("internet_transports") or ["peerjs", "ntfy", "mqtt"],
                 "bitrate": int(self.cfg.get("internet_bitrate", 3_000_000))}
 
     def _bridge(self, ws: wsock.WebSocket) -> None:

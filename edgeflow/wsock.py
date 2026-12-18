@@ -92,8 +92,15 @@ class WebSocket:
     def send(self, text: str) -> None:
         self._send_frame(0x1, text.encode("utf-8"))
 
+    def send_bytes(self, data: bytes) -> None:
+        self._send_frame(0x2, bytes(data))
+
     def recv(self) -> str:
         """Next text message. Raises Closed when the connection ends."""
+        return self.recv_bytes().decode("utf-8", "replace")
+
+    def recv_bytes(self) -> bytes:
+        """Next message (text or binary) as bytes. Raises Closed at the end."""
         message = b""
         while True:
             b1, b2 = self._read(2)
@@ -128,7 +135,7 @@ class WebSocket:
             if len(message) > MAX_MESSAGE:
                 raise Closed("message too large")
             if fin:
-                return message.decode("utf-8", "replace")
+                return message
 
     def close(self) -> None:
         if self.closed:
@@ -145,14 +152,16 @@ class WebSocket:
                 pass
 
 
-def server_handshake(sock, headers: dict, rest: bytes = b"") -> WebSocket:
+def server_handshake(sock, headers: dict, rest: bytes = b"", protocol: str = "") -> WebSocket:
     key = headers.get("sec-websocket-key", "")
     if not key or "websocket" not in headers.get("upgrade", "").lower():
         sock.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
         raise Closed("not a websocket request")
     sock.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                   "Connection: Upgrade\r\nSec-WebSocket-Accept: "
-                  f"{accept_key(key)}\r\n\r\n").encode())
+                  f"{accept_key(key)}\r\n" +
+                  (f"Sec-WebSocket-Protocol: {protocol}\r\n" if protocol else "") +
+                  "\r\n").encode())
     return WebSocket(sock, client=False, buffered=rest)
 
 

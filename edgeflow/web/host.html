@@ -38,7 +38,8 @@ const Q = new URLSearchParams(location.search);
 const TOKEN = Q.get("t") || "";
 let cfg = null, key = null, stream = null, signal = null, ntfy = null, capturing = null;
 const seen = [];                    // proofs of offers already handled (they come twice)
-const up = { peerjs: false, ntfy: false };
+const up = { peerjs: false, ntfy: false, mqtt: false };
+let mqtts = [];
 const viewers = new Map();          // signaling id -> {pc, dc, name, authed}
 const fails = [];                   // times of wrong-code attempts
 const MAX_VIEWERS = 3;
@@ -119,9 +120,10 @@ async function onBridge(data) {
       catch (err) { tell({ t: "captured", ok: false, msg: String(err && err.message || err) }); return; }
       if (!viewers.size) release();
     }
-    const via = cfg.transports || ["peerjs", "ntfy"];
+    const via = cfg.transports || ["peerjs", "ntfy", "mqtt"];
     if (via.includes("peerjs")) startSignal();
     if (via.includes("ntfy")) startNtfy();
+    if (via.includes("mqtt")) startMqtt();
   } else if (m.t === "cursor") {
     broadcast({ t: "cursor", x: m.x, y: m.y });
   } else if (m.t === "mode") {
@@ -210,9 +212,10 @@ function release() {
 }
 
 function online(which, on) {
-  const was = up.peerjs || up.ntfy;
-  up[which] = on;
-  const now = up.peerjs || up.ntfy;
+  const was = up.peerjs || up.ntfy || up.mqtt;
+  if (which === "mqtt") up.mqtt = mqtts.some((c) => c.open);
+  else up[which] = on;
+  const now = up.peerjs || up.ntfy || up.mqtt;
   if (now) setState("online", "Internet access on");
   else setState("error", "Offline - reconnecting…");
   if (now !== was || (now && on)) tell({ t: "status", state: now ? "online" : "offline", via: which });
@@ -232,6 +235,21 @@ function startNtfy() {
   });
 }
 
+function startMqtt() {
+  mqtts.forEach((c) => c.close());
+  const brokers = cfg.mqtt || EF.DEFAULT_MQTT;
+  mqtts = brokers.map((url) => new EF.Mqtt(url, EF.mqttTopic(EF.topic(cfg.id)), {
+    onopen: () => { log("mqtt: open " + url.split("/")[2]); online("mqtt", true); },
+    onclose: (was) => { if (was) online("mqtt", false); },
+    onmessage: (m) => {
+      if (m.type === "OFFER" && typeof m.src === "string" && /^edgeflow-v-[0-9a-f]{8,40}$/.test(m.src)) {
+        log("mqtt: OFFER");
+        onOffer(m.src, m.payload, "mqtt").catch((err) => log("offer failed: " + err));
+      }
+    },
+  }));
+}
+
 let retry = 1000;
 function startSignal() {
   if (signal) signal.close();
@@ -248,7 +266,7 @@ function startSignal() {
     },
     onerror: (msg, code) => {
       log("peerjs: " + msg);
-      if (!up.ntfy) tell({ t: "status", state: "error", msg, code: code || "" });
+      if (!up.ntfy && !up.mqtt) tell({ t: "status", state: "error", msg, code: code || "" });
     },
     onclose: () => {
       if (signal && signal.closed) return;
@@ -262,6 +280,9 @@ function startSignal() {
 function reply(dst, payload, via) {
   const body = Object.assign({ ef: 1 }, payload);
   if (via === "ntfy") { if (ntfy) ntfy.publish(dst, { type: "ANSWER", src: EF.topic(cfg.id), payload: body }); }
+  else if (via === "mqtt") {
+    mqtts.forEach((c) => c.publish(EF.mqttTopic(dst), { type: "ANSWER", src: EF.topic(cfg.id), payload: body }));
+  }
   else if (signal) signal.send("ANSWER", dst, body);
 }
 
@@ -271,7 +292,17 @@ async function onOffer(src, p, via) {
   if (seen.includes(p.proof)) return;
   seen.push(p.proof);
   if (seen.length > 50) seen.shift();
-  const reply_ = (d, body) => reply(d, body, via);
+  // answer on every route the viewer listens on, not only the one the offer
+  // came by: one route can work one way and fail the other (mobile networks)
+  const back = (p && typeof p.back === "object" && p.back) || {};
+  const reply_ = (d, body) => {
+    reply(d, body, via);
+    const peer = typeof back.peerjs === "string" && /^efv-[0-9a-f]{8,40}$/.test(back.peerjs) ? back.peerjs : "";
+    const topic = typeof back.topic === "string" && /^edgeflow-v-[0-9a-f]{8,40}$/.test(back.topic) ? back.topic : "";
+    if (peer && via !== "peerjs") reply(peer, body, "peerjs");
+    if (topic && via !== "ntfy") reply(topic, body, "ntfy");
+    if (topic && via !== "mqtt") reply(topic, body, "mqtt");
+  };
   if (!cfg || cfg.mode === "off") return reply_(src, { error: "Remote screen is turned off on this PC." });
   const now = Date.now();
   while (fails.length && now - fails[0] > 60000) fails.shift();

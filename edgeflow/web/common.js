@@ -286,6 +286,107 @@
   }
   EF.Ntfy = Ntfy;
 
+  // -------------------------------------------------- public MQTT brokers
+  /* A third way to introduce the two sides, independent of the other two:
+   * free public MQTT brokers over secure WebSockets (several at once). Like
+   * ntfy, only the HMAC-proven offer/answer passes through, never the screen. */
+  EF.DEFAULT_MQTT = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
+  EF.mqttTopic = (name) => "edgeflow/v1/" + name;
+
+  function mqttLen(n) {
+    const out = [];
+    do { let b = n % 128; n = Math.floor(n / 128); if (n > 0) b |= 128; out.push(b); } while (n > 0);
+    return out;
+  }
+  function mqttStr(str) { const b = utf8(str); return [b.length >> 8, b.length & 255, ...b]; }
+  function mqttPacket(first, body) { return new Uint8Array([first, ...mqttLen(body.length), ...body]); }
+
+  /** One MQTT 3.1.1 connection: subscribes to one topic, publishes QoS 0. */
+  class Mqtt {
+    constructor(url, topic, handlers) {
+      this.url = url;
+      this.topic = topic;
+      this.h = handlers || {};
+      this.closed = false;
+      this.open = false;
+      this.retry = 2000;
+      this.connect();
+    }
+    connect() {
+      let ws;
+      try { ws = new WebSocket(this.url, "mqtt"); } catch (e) { return; }
+      ws.binaryType = "arraybuffer";
+      this.ws = ws;
+      this.buf = new Uint8Array(0);
+      ws.onopen = () => {
+        const id = "ef" + Math.random().toString(36).slice(2, 14);
+        // CONNECT: "MQTT", level 4, clean session, keep-alive 30 s
+        ws.send(mqttPacket(0x10, [...mqttStr("MQTT"), 4, 2, 0, 30, ...mqttStr(id)]));
+      };
+      ws.onmessage = (e) => this._feed(new Uint8Array(e.data));
+      ws.onclose = () => {
+        const was = this.open;
+        this.open = false;
+        clearInterval(this._ping);
+        if (this.h.onclose) this.h.onclose(was);
+        if (!this.closed) {
+          setTimeout(() => { if (!this.closed) this.connect(); }, this.retry);
+          this.retry = Math.min(this.retry * 2, 30000);
+        }
+      };
+      ws.onerror = () => {};
+    }
+    _feed(chunk) {
+      const b = new Uint8Array(this.buf.length + chunk.length);
+      b.set(this.buf); b.set(chunk, this.buf.length);
+      let i = 0;
+      while (b.length - i >= 2) {
+        let len = 0, mul = 1, j = i + 1, byte;
+        do {
+          if (j >= b.length) { this.buf = b.slice(i); return; }
+          byte = b[j++]; len += (byte & 127) * mul; mul *= 128;
+        } while (byte & 128);
+        if (j + len > b.length) break;
+        this._packet(b[i], b.subarray(j, j + len));
+        i = j + len;
+      }
+      this.buf = b.slice(i);
+    }
+    _packet(first, body) {
+      const type = first >> 4;
+      if (type === 2) {                                  // CONNACK
+        if (body[1] !== 0) { try { this.ws.close(); } catch (_) {} return; }
+        // SUBSCRIBE packet id 1, QoS 0
+        this.ws.send(mqttPacket(0x82, [0, 1, ...mqttStr(this.topic), 0]));
+        clearInterval(this._ping);
+        this._ping = setInterval(() => { try { this.ws.send(new Uint8Array([0xC0, 0])); } catch (_) {} }, 20000);
+      } else if (type === 9) {                           // SUBACK
+        this.open = true; this.retry = 2000;
+        if (this.h.onopen) this.h.onopen();
+      } else if (type === 3) {                           // PUBLISH
+        const tl = (body[0] << 8) | body[1];
+        let off = 2 + tl;
+        if ((first >> 1) & 3) off += 2;                  // QoS > 0 carries a packet id
+        const text = new TextDecoder().decode(body.subarray(off));
+        EF.unpack(text).then((m) => { if (m && this.h.onmessage) this.h.onmessage(m); });
+      }
+    }
+    async publish(topic, obj) {
+      if (!this.ws || this.ws.readyState !== 1 || !this.open) return false;
+      try {
+        this.ws.send(mqttPacket(0x30, [...mqttStr(topic), ...utf8(await EF.pack(obj))]));
+        return true;
+      } catch (_) { return false; }
+    }
+    close() {
+      this.closed = true;
+      clearInterval(this._ping);
+      try { this.ws && this.ws.readyState === 1 && this.ws.send(new Uint8Array([0xE0, 0])); } catch (_) {}
+      try { this.ws && this.ws.close(); } catch (_) {}
+    }
+  }
+  EF.Mqtt = Mqtt;
+
   // -------------------------------------------------- keys (KeyboardEvent.code)
   EF.KEYS = (() => {
     const m = {};

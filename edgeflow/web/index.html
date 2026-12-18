@@ -125,7 +125,8 @@ function signalFromParam(s) {
 const SIGNAL = signalFromParam(P.get("signal")) || EF.DEFAULT_SIGNAL;
 const ICE = P.get("ice") === "none" ? [] : EF.DEFAULT_ICE;
 const NTFY = P.get("ntfy") || EF.DEFAULT_NTFY;
-const VIA = (P.get("via") || "peerjs,ntfy").split(",");
+const VIA = (P.get("via") || "peerjs,ntfy,mqtt").split(",");
+const MQTT = P.get("mqtt") ? P.get("mqtt").split(",") : EF.DEFAULT_MQTT;
 const TOUCH = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
 
 $("pcid").value = EF.prettyId(P.get("id") || store.get("id"));
@@ -133,7 +134,7 @@ $("code").value = P.get("code") || store.get("code");
 $("remember").checked = store.get("forget") !== "1";
 
 // ------------------------------------------------------------- connecting
-let sig = null, nt = null, pc = null, dc = null, timer = null, pcName = "", viewOnly = false, live = false;
+let sig = null, nt = null, mq = [], pc = null, dc = null, timer = null, pcName = "", viewOnly = false, live = false;
 let answered = false, expired = false, runId = 0;
 let cursor = { x: -1, y: -1 }, lastTry = null;
 
@@ -159,6 +160,7 @@ async function start() {
   lastTry = { id, code };
   cleanup();
   const run = ++runId;                 // callbacks of an older attempt do nothing
+  sigLog.length = 0;
   const stale = () => run !== runId;
   $("go").disabled = true;
   say("Finding your PC…", "busy");
@@ -192,7 +194,8 @@ async function start() {
   const proof = EF.proof(key, "edgeflow-web-offer:", offer);
   const me = EF.randomId("efv-");
   const myTopic = EF.randomId("edgeflow-v-");
-  const payload = { ef: 1, sdp: offer, proof, name: deviceName(), w: screen.width, h: screen.height };
+  const payload = { ef: 1, sdp: offer, proof, name: deviceName(), w: screen.width, h: screen.height,
+                    back: { peerjs: me, topic: myTopic } };    // the PC answers on every route
   answered = false; expired = false;
 
   // the two sides are introduced through two free services at once; the
@@ -248,12 +251,30 @@ async function start() {
       onclose: (wasOpen) => { if (!wasOpen && !nt.sent) lost(); },
     });
   }
+  if (VIA.includes("mqtt")) {
+    let opened = false, closed = 0;
+    mq = MQTT.map((url) => {
+      const c = new EF.Mqtt(url, EF.mqttTopic(myTopic), {
+        onopen: async () => {
+          if (stale() || c.sent) return;
+          c.sent = true;
+          const ok = await c.publish(EF.mqttTopic(EF.topic(id)), { type: "OFFER", src: myTopic, payload });
+          if (stale()) return;
+          sigLog.push("mqtt " + url.split("/")[2] + ": offer sent " + ok);
+          if (!opened) { opened = true; reached++; if (!answered) say("Asking the PC…", "busy"); }
+        },
+        onmessage: (m) => onAnswer(m, "mqtt"),
+        onclose: (wasOpen) => { if (!wasOpen && !c.sent && ++closed === MQTT.length && !opened) lost(); },
+      });
+      return c;
+    });
+  }
   timer = setTimeout(() => {
     if (stale() || live || answered) return;
     if (expired) fail("PC not found", "No PC with that ID is online. Is edgeflow running there with " +
                                       "Internet access on?");
     else fail("No answer", "No answer from that PC. Check the ID and that edgeflow is running there " +
-                           "with Internet access on.");
+                           "with Internet access on. (" + routesSeen() + ")");
   }, 15000);
 }
 
@@ -264,6 +285,7 @@ function goLive() {
   clearTimeout(timer);
   if (sig) { sig.close(); sig = null; }          // the introduction is done
   if (nt) { nt.close(); nt = null; }
+  mq.forEach((c) => c.close()); mq = [];
   $("go").disabled = false;
   say("");
   $("connect").style.display = "none";
@@ -294,11 +316,20 @@ function fail(title, text) {
   cleanup(keep);
 }
 
+/** For error messages: which free introduction services this device reached. */
+function routesSeen() {
+  const log = sigLog.join(" ");
+  const ok = (re) => re.test(log) ? "ok" : "unreachable";
+  return "routes from here: peerjs " + ok(/peerjs: open/) + ", ntfy " + ok(/ntfy: offer sent true/) +
+    ", mqtt " + ok(/mqtt \S+: offer sent true/);
+}
+
 function cleanup(keepView) {
   runId++;
   clearTimeout(timer);
   if (sig) { try { sig.close(); } catch (_) {} sig = null; }
   if (nt) { try { nt.close(); } catch (_) {} nt = null; }
+  mq.forEach((c) => { try { c.close(); } catch (_) {} }); mq = [];
   if (dc) { try { dc.close(); } catch (_) {} dc = null; }
   if (pc) { try { pc.close(); } catch (_) {} pc = null; }
   if (!keepView) { live = false; $("video").srcObject = null; }

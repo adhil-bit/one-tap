@@ -260,7 +260,7 @@ class HostScreenService : Service() {
             .put("mode", "control")
             .put("ice", ice)
             .put("signal", JSONObject.NULL)
-            .put("transports", JSONArray().put("peerjs").put("ntfy"))
+            .put("transports", JSONArray().put("peerjs").put("ntfy").put("mqtt"))
             .put("source", "frames")
             .put("probe", false)
             .put("w", capW).put("h", capH)

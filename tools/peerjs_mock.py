@@ -253,3 +253,118 @@ if __name__ == "__main__":
             time.sleep(3600)
     except KeyboardInterrupt:
         srv.stop()
+
+
+class MockMqtt:
+    """A local MQTT 3.1.1 broker over WebSockets (just what the pages use:
+    CONNECT, SUBSCRIBE, PUBLISH QoS 0, PINGREQ, DISCONNECT)."""
+
+    def __init__(self, port: int = 0) -> None:
+        self.subs: dict[str, list[wsock.WebSocket]] = {}
+        self.lock = threading.Lock()
+        self.published: list[tuple[str, bytes]] = []
+        self._srv = socket.socket()
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", port))
+        self._srv.listen(16)
+        self.port = self._srv.getsockname()[1]
+
+    @property
+    def url(self) -> str:
+        return f"ws://127.0.0.1:{self.port}/mqtt"
+
+    def start(self) -> "MockMqtt":
+        threading.Thread(target=self._accept, daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+        with self.lock:
+            for lst in self.subs.values():
+                for ws in lst:
+                    ws.close()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                sock, _ = self._srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._client, args=(sock,), daemon=True).start()
+
+    @staticmethod
+    def _packet(first: int, body: bytes) -> bytes:
+        n, out = len(body), bytearray()
+        while True:
+            b = n % 128
+            n //= 128
+            out.append(b | (128 if n else 0))
+            if not n:
+                break
+        return bytes([first]) + bytes(out) + body
+
+    def _client(self, sock) -> None:
+        ws = None
+        topics: list[str] = []
+        try:
+            data = wsock.read_http_head(sock)
+            head, rest = data.split(b"\r\n\r\n", 1)
+            _method, _target, headers = wsock.parse_head(head + b"\r\n\r\n")
+            proto = "mqtt" if "mqtt" in headers.get("sec-websocket-protocol", "") else ""
+            ws = wsock.server_handshake(sock, headers, rest, protocol=proto)
+            buf = b""
+            while True:
+                buf += ws.recv_bytes()
+                while len(buf) >= 2:
+                    n, mul, j = 0, 1, 1
+                    while True:
+                        if j >= len(buf):
+                            break
+                        b = buf[j]
+                        j += 1
+                        n += (b & 127) * mul
+                        mul *= 128
+                        if not b & 128:
+                            break
+                    if j + n > len(buf):
+                        break
+                    first, body, buf = buf[0], buf[j:j + n], buf[j + n:]
+                    kind = first >> 4
+                    if kind == 1:                                   # CONNECT
+                        ws.send_bytes(self._packet(0x20, b"\x00\x00"))
+                    elif kind == 8:                                 # SUBSCRIBE
+                        pid, tl = body[:2], int.from_bytes(body[2:4], "big")
+                        topic = body[4:4 + tl].decode()
+                        topics.append(topic)
+                        with self.lock:
+                            self.subs.setdefault(topic, []).append(ws)
+                        ws.send_bytes(self._packet(0x90, pid + b"\x00"))
+                    elif kind == 3:                                 # PUBLISH
+                        tl = int.from_bytes(body[:2], "big")
+                        topic = body[2:2 + tl].decode()
+                        self.published.append((topic, bytes(body[2 + tl:])))
+                        with self.lock:
+                            targets = list(self.subs.get(topic, []))
+                        for t in targets:
+                            try:
+                                t.send_bytes(self._packet(0x30, body))
+                            except (OSError, wsock.Closed):
+                                pass
+                    elif kind == 12:                                # PINGREQ
+                        ws.send_bytes(b"\xd0\x00")
+                    elif kind == 14:                                # DISCONNECT
+                        raise wsock.Closed("disconnect")
+        except (OSError, wsock.Closed, ValueError):
+            pass
+        finally:
+            with self.lock:
+                for t in topics:
+                    if ws in self.subs.get(t, []):
+                        self.subs[t].remove(ws)
+            try:
+                sock.close()
+            except OSError:
+                pass
