@@ -17,6 +17,8 @@ DEFAULTS = {
     "tls": True,
     "edges": {},          # {"right": "peer-name", ...}
     "known_hosts": {},    # {"host-name": "cert-fingerprint"}
+    "internet": False,    # access from anywhere (internet.py)
+    "internet_id": "",    # 9 digits, made when internet access is first turned on
 }
 
 

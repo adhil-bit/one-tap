@@ -1,0 +1,25 @@
+name: signal-probe
+# Checks from a GitHub machine that the free services "from anywhere" relies on answer.
+on:
+  push:
+    paths: [".github/workflows/signal-probe.yml"]
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ntfy.sh publish (as the viewer page does, from a file:// page = Origin null)
+        run: |
+          for origin in null https://adhil-bit.github.io; do
+            echo "== Origin: $origin"
+            curl -s -o /tmp/body -D - -X POST -H "Origin: $origin" --data-binary "z1:probe" \
+              "https://ntfy.sh/edgeflow-probe-$RANDOM?cache=no&firebase=no" | grep -iE "^HTTP|access-control|retry|x-ratelimit" || true
+            head -c 300 /tmp/body; echo
+          done
+      - name: ntfy.sh subscribe (websocket upgrade)
+        run: |
+          curl -s -o /dev/null -w "%{http_code}\n" --max-time 5 -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" "https://ntfy.sh/edgeflow-probe/ws" || true
+      - name: PeerJS cloud server
+        run: |
+          curl -s -D - "https://0.peerjs.com/peerjs/id?ts=1" -o /tmp/id | grep -iE "^HTTP|access-control" ; cat /tmp/id; echo
+          curl -s -o /dev/null -w "ws upgrade: %{http_code}\n" --max-time 5 -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" "https://0.peerjs.com/peerjs?key=peerjs&id=efprobe123&token=abc" || true

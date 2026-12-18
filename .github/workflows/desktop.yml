@@ -48,7 +48,7 @@ jobs:
         run: |
           python -c "import tkinter; print('tkinter', tkinter.TkVersion)"
           python -m pip install --quiet --upgrade pip
-          python -m pip install --quiet pyinstaller cryptography qrcode tkinterdnd2
+          python -m pip install --quiet pyinstaller cryptography qrcode tkinterdnd2 pillow
           python -c "import PyInstaller, cryptography; print('PyInstaller', PyInstaller.__version__)"
 
       - name: Tests that run on every OS
@@ -69,9 +69,12 @@ jobs:
       - name: Build standalone binary
         shell: bash
         run: |
+          SEP=$(python -c "import os; print(os.pathsep)")
           python -m PyInstaller --onefile --noconfirm --clean \
             --hidden-import tkinter --hidden-import edgeflow.gui \
             --hidden-import qrcode --collect-all tkinterdnd2 \
+            --hidden-import PIL.ImageGrab --hidden-import PIL.JpegImagePlugin \
+            --add-data "edgeflow/web${SEP}edgeflow/web" \
             --name "edgeflow-${{ matrix.name }}" packaging/entry.py
           ls -l dist
 
@@ -82,13 +85,22 @@ jobs:
           xvfb-run -a --server-args="-screen 0 1280x800x24" \
             python3 tools/ci_audio_smoke.py "dist/edgeflow-${{ matrix.name }}"
 
+      - name: Remote screen smoke test (packaged binary)
+        if: matrix.name == 'linux-x86_64'
+        run: |
+          xvfb-run -a --server-args="-screen 0 1280x800x24" \
+            python3 tools/ci_e2e_host.py "dist/edgeflow-${{ matrix.name }}" --screen-only
+
       - name: Build Windows window app (no console)
         if: matrix.os == 'windows-latest'
         shell: bash
         run: |
+          SEP=$(python -c "import os; print(os.pathsep)")
           python -m PyInstaller --onefile --windowed --noconfirm \
             --hidden-import tkinter --hidden-import edgeflow.gui \
             --hidden-import qrcode --collect-all tkinterdnd2 \
+            --hidden-import PIL.ImageGrab --hidden-import PIL.JpegImagePlugin \
+            --add-data "edgeflow/web${SEP}edgeflow/web" \
             --name "edgeflow-app-${{ matrix.name }}" packaging/gui_entry.py
           ls -l dist
 
@@ -100,6 +112,7 @@ jobs:
           "$BIN" code --new
           "$BIN" --help > /dev/null
           "$BIN" gui --check
+          "$BIN" info | python -c "import json,sys; i=json.load(sys.stdin)['internet']; print('internet', i); assert i['web_files'], 'web viewer files missing from the build'"
           echo "binary works: $BIN"
 
       - name: End-to-end with a simulated tablet (packaged binary)

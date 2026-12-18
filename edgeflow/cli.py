@@ -45,6 +45,7 @@ def cmd_host(args, cfg) -> int:
     code = args.code or cfg["code"]
     agent = Agent(me, backend, code, port=args.port, use_tls=not args.no_tls,
                   preferred_edges=cfg.get("edges", {}))
+    agent.screen_mode = args.screen or cfg.get("screen_access", "control")
     try:
         agent.start_host(layout)
     except OSError as exc:
@@ -69,6 +70,18 @@ def cmd_host(args, cfg) -> int:
         agent.enable_audio(device=args.audio_device, target_ms=args.audio_buffer)
         if agent.audio_tx is not None:
             log(f"speakers shared: pull it in on a peer with --audio")
+    if args.internet:
+        from .internet import VIEWER_URL, InternetUnavailable, new_id, pretty_id, \
+            signal_from_url
+        if not cfg.get("internet_id"):
+            cfg["internet_id"] = new_id()
+            config.save(cfg)
+        try:
+            agent.start_internet(cfg, signal=signal_from_url(cfg.get("signal_url", "")))
+            log(f"internet access: open {cfg.get('viewer_url') or VIEWER_URL} anywhere, "
+                f"ID {pretty_id(cfg['internet_id'])}, code {code}")
+        except InternetUnavailable as exc:
+            log(f"internet access unavailable: {exc}")
     log("point at a device edge to hand over the mouse; Ctrl+C to stop")
     try:
         while True:
@@ -130,6 +143,13 @@ def cmd_info(args, cfg) -> int:
         out["audio_player"] = A.play_command()
     except BackendError as exc:
         out["backend_error"] = str(exc)
+    from . import internet as I
+    out["internet"] = {
+        "browser": I.find_browser(),
+        "web_files": all(os.path.exists(os.path.join(I.WEB_DIR, f))
+                         for f in ("index.html", "host.html", "common.js")),
+        "id": cfg.get("internet_id", ""),
+    }
     print(json.dumps(out, indent=2))
     return 0
 
@@ -208,6 +228,12 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--backend", default="auto")
     h.add_argument("--no-tls", action="store_true")
     h.add_argument("--cooldown", type=float, default=0.35)
+    h.add_argument("--internet", action="store_true",
+                   help="let devices see and control this PC from anywhere (browser, "
+                        "needs Chrome, Edge or Chromium)")
+    h.add_argument("--screen", choices=("control", "view", "off"), default=None,
+                   help="remote screen: phones/tablets may control (default), "
+                        "only view, or not see this screen")
     h.add_argument("--audio", action="store_true",
                    help="also share this machine's speaker output with peers")
     h.add_argument("--audio-device", default=None,

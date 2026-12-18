@@ -11,6 +11,8 @@ sys.path.insert(0, ROOT)
 
 from edgeflow import audio as A  # noqa: E402
 from edgeflow import discovery  # noqa: E402
+from edgeflow import events as E  # noqa: E402
+from edgeflow import screen as S  # noqa: E402
 
 KT = os.path.join(ROOT, "android", "app", "src", "main", "java", "dev", "edgeflow")
 
@@ -41,6 +43,101 @@ class TestAndroidContract(unittest.TestCase):
         src = kotlin("AudioReceiver.kt")
         self.assertIn("!pending.containsKey(nextSeq)", src)
         self.assertIn("nextSeq - 50", src)          # follows a restarted sender
+
+    def test_remote_screen_messages_match(self):
+        wire = kotlin("Wire.kt")
+        for const, value in (("SFRAME", S.FRAME), ("SCUR", S.CURSOR),
+                             ("SACK", S.ACK), ("SIN", S.SIN)):
+            self.assertIn(f'const val {const} = "{value}"', wire)
+        self.assertIn('auth.put("role", role)', wire)
+        rs = kotlin("RemoteScreenActivity.kt")
+        self.assertIn(f'role = "{S.ROLE}"', rs)
+        self.assertIn('"screen_error"', rs)
+        self.assertIn('contains("\\"screen\\"")', rs)   # checks the PC supports it
+
+    def test_remote_screen_keys_are_known_to_the_pc(self):
+        rs = kotlin("RemoteScreenActivity.kt")
+        names = set(re.findall(r'"(KEY_[A-Z0-9]+)"', rs))
+        names |= {f"KEY_{c}" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
+        names |= {f"KEY_F{i}" for i in range(1, 13)}
+        unknown = sorted(n for n in names if n not in E.KNOWN_KEYS)
+        self.assertEqual(unknown, [], "Android sends keys the PC would drop")
+
+    def test_remote_screen_activity_is_declared(self):
+        with open(os.path.join(ROOT, "android", "app", "src", "main",
+                               "AndroidManifest.xml"), encoding="utf-8") as fh:
+            manifest = fh.read()
+        self.assertIn('android:name=".RemoteScreenActivity"', manifest)
+        self.assertIn("RemoteScreenActivity.open(this)", kotlin("MainActivity.kt"))
+
+    def test_internet_viewer_is_bundled(self):
+        with open(os.path.join(ROOT, "android", "app", "build.gradle.kts"), encoding="utf-8") as fh:
+            gradle = fh.read()
+        self.assertIn('assets.srcDir("../../edgeflow/web")', gradle)
+        self.assertTrue(os.path.exists(os.path.join(ROOT, "edgeflow", "web", "index.html")))
+        ia = kotlin("InternetActivity.kt")
+        self.assertIn("file:///android_asset/index.html", ia)
+        self.assertIn("InternetActivity.open(this)", kotlin("MainActivity.kt"))
+        with open(os.path.join(ROOT, "android", "app", "src", "main",
+                               "AndroidManifest.xml"), encoding="utf-8") as fh:
+            self.assertIn('android:name=".InternetActivity"', fh.read())
+
+    def test_web_viewer_keys_are_known_to_the_pc(self):
+        with open(os.path.join(ROOT, "edgeflow", "web", "common.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        with open(os.path.join(ROOT, "edgeflow", "web", "index.html"), encoding="utf-8") as fh:
+            js += fh.read()
+        names = set(re.findall(r'"(KEY_[A-Z0-9]+)"', js))
+        names |= {f"KEY_{c}" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
+        names |= {f"KEY_F{i}" for i in range(1, 13)}
+        self.assertEqual(sorted(n for n in names if n not in E.KNOWN_KEYS), [])
+
+
+    def test_tablet_host_bridge_matches_the_page(self):
+        """The Kotlin LocalBridge must serve what web/host.html asks for in
+        ?bridge=http mode (tools/android_bridge_mock.py is the tested stand-in)."""
+        with open(os.path.join(ROOT, "edgeflow", "web", "host.html"), encoding="utf-8") as fh:
+            page = fh.read()
+        with open(os.path.join(ROOT, "tools", "android_bridge_mock.py"), encoding="utf-8") as fh:
+            mock = fh.read()
+        bridge = kotlin("LocalBridge.kt")
+        for path in ("/poll", "/event", "/frame", "/host.html", "/common.js"):
+            self.assertIn(f'"{path}"', bridge, path)
+            self.assertIn(path, mock, path)
+        for path in ("/poll", "/event", "/frame"):
+            self.assertIn(path, page, path)
+        self.assertIn("X-Seq", bridge)
+        self.assertIn("X-Seq", page)
+        self.assertIn('"next"', bridge)
+        self.assertIn('"msgs"', bridge)
+        self.assertIn("bridge=http", bridge)
+        self.assertIn('Q.get("bridge") === "http"', page)
+        self.assertIn('"127.0.0.1"', bridge)        # never reachable from the network
+
+        svc = kotlin("HostScreenService.kt")
+        for t in ("hello", "status", "viewer", "in", "text", "log"):
+            self.assertIn(f'"{t}" ->', svc, t)
+            self.assertIn(f't: "{t}"', page, t)
+        for t in ("config", "kick", "cursor", "code"):
+            self.assertIn(f'm.t === "{t}"', page, t)
+        self.assertIn('.put("source", "frames")', svc)
+        self.assertIn("FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION", svc)
+
+    def test_tablet_host_is_declared(self):
+        with open(os.path.join(KT, "..", "..", "..", "AndroidManifest.xml"), encoding="utf-8") as fh:
+            man = fh.read()
+        self.assertIn('android:name=".HostScreenService"', man)
+        self.assertIn('android:foregroundServiceType="mediaProjection"', man)
+        self.assertIn("FOREGROUND_SERVICE_MEDIA_PROJECTION", man)
+        self.assertIn('@xml/network_security_config', man)
+        with open(os.path.join(KT, "..", "..", "..", "res", "xml", "network_security_config.xml"),
+                  encoding="utf-8") as fh:
+            nsc = fh.read()
+        self.assertIn("127.0.0.1", nsc)
+        self.assertIn('base-config cleartextTrafficPermitted="false"', nsc)
+        acc = kotlin("EdgeAccessibilityService.kt")
+        for fn in ("fun typeText(", "fun cursorNorm(", "fun openHostWeb(", "fun closeHostWeb("):
+            self.assertIn(fn, acc)
 
 
 if __name__ == "__main__":

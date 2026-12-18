@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>edgeflow · internet access</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; --bg:#F4F6FB; --card:#fff; --text:#141822; --muted:#6B7385;
+          --accent:#2563EB; --good:#16A34A; --warn:#B45309; --line:#E4E7EF; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0F1115; --card:#1A1D24; --text:#F2F4F8; --muted:#9AA2B2; --accent:#4C82F7;
+            --good:#34C368; --warn:#F5B83D; --line:#2A2E38; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, "Segoe UI", Ubuntu, sans-serif; background:var(--bg);
+         color:var(--text); padding:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
+  h1 { font-size:15px; margin:0 0 2px; }
+  .muted { color:var(--muted); font-size:12.5px; }
+  .id { font-size:24px; font-weight:700; letter-spacing:.5px; margin:8px 0 2px; color:var(--accent); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px;
+         background:var(--muted); vertical-align:middle; }
+  .on .dot { background:var(--good); } .err .dot { background:var(--warn); }
+  ul { margin:8px 0 0; padding-left:18px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1 id="state"><span class="dot"></span><span id="stateText">Starting…</span></h1>
+  <div class="id" id="pcid">— — —</div>
+  <div class="muted" id="hint">Keep this window open. Closing it turns internet access off.</div>
+  <ul id="viewers"></ul>
+</div>
+<script src="common.js"></script>
+<script>
+"use strict";
+const Q = new URLSearchParams(location.search);
+const TOKEN = Q.get("t") || "";
+let cfg = null, key = null, stream = null, signal = null, ntfy = null, capturing = null;
+const seen = [];                    // proofs of offers already handled (they come twice)
+const up = { peerjs: false, ntfy: false, mqtt: false };
+let mqtts = [];
+const viewers = new Map();          // signaling id -> {pc, dc, name, authed}
+const fails = [];                   // times of wrong-code attempts
+const MAX_VIEWERS = 3;
+
+// The link to the app that runs this page: a WebSocket on the PC (edgeflow/internet.py),
+// plain HTTP requests in the Android app (LocalBridge.kt). Same messages either way.
+const HTTP = Q.get("bridge") === "http";
+const TOK = encodeURIComponent(TOKEN);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function wsBridge() {
+  const ws = new WebSocket(`ws://${location.host}/ws?t=${TOK}`);
+  return {
+    send(o) { if (ws.readyState === 1) ws.send(JSON.stringify(o)); },
+    start(h) { ws.onopen = h.open; ws.onclose = h.close; ws.onmessage = (e) => h.message(e.data); },
+  };
+}
+function httpBridge() {
+  let after = 0;
+  return {
+    send(o) { fetch(`/event?t=${TOK}`, { method: "POST", body: JSON.stringify(o) }).catch(() => {}); },
+    start(h) {
+      h.open();
+      (async () => {
+        let fails = 0;
+        for (;;) {
+          try {
+            const r = await fetch(`/poll?t=${TOK}&after=${after}`);
+            if (!r.ok) throw new Error(String(r.status));
+            const j = await r.json();
+            fails = 0;
+            after = j.next;
+            for (const m of j.msgs) await h.message(JSON.stringify(m));
+          } catch (_) {
+            if (++fails > 20) { h.close(); return; }
+            await sleep(500);
+          }
+        }
+      })();
+    },
+  };
+}
+const bridge = HTTP ? httpBridge() : wsBridge();
+function tell(o) { bridge.send(o); }
+function log(msg) { tell({ t: "log", msg: String(msg) }); }
+
+function setState(kind, text) {
+  const el = document.getElementById("state");
+  el.className = kind === "online" ? "on" : kind === "error" ? "err" : "";
+  document.getElementById("stateText").textContent = text;
+}
+function renderViewers() {
+  const ul = document.getElementById("viewers");
+  ul.innerHTML = "";
+  for (const v of viewers.values()) {
+    if (!v.connected) continue;
+    const li = document.createElement("li");
+    li.textContent = `${v.name} is ${cfg && cfg.mode === "view" ? "viewing" : "controlling"} this screen` +
+      (v.route === "relay" ? " (via relay)" : "");
+    ul.appendChild(li);
+  }
+}
+
+bridge.start({
+  open: () => tell({ t: "hello", ua: navigator.userAgent }),
+  close: () => { stopAll("edgeflow closed"); window.close(); },
+  message: onBridge,
+});
+async function onBridge(data) {
+  let m; try { m = JSON.parse(data); } catch (_) { return; }
+  if (m.t === "config") {
+    cfg = m;
+    key = EF.pairingKey(m.code);
+    document.getElementById("pcid").textContent = EF.prettyId(m.id);
+    document.title = `edgeflow · ${EF.prettyId(m.id)}`;
+    if (m.probe) {
+      // check now that the screen can be captured without anyone clicking
+      try { await capture(); tell({ t: "captured", ok: true, w: cfg.w, h: cfg.h }); }
+      catch (err) { tell({ t: "captured", ok: false, msg: String(err && err.message || err) }); return; }
+      if (!viewers.size) release();
+    }
+    const via = cfg.transports || ["peerjs", "ntfy", "mqtt"];
+    if (via.includes("peerjs")) startSignal();
+    if (via.includes("ntfy")) startNtfy();
+    if (via.includes("mqtt")) startMqtt();
+  } else if (m.t === "cursor") {
+    broadcast({ t: "cursor", x: m.x, y: m.y });
+  } else if (m.t === "mode") {
+    if (cfg) cfg.mode = m.mode;
+    if (m.mode === "off") stopAll("Remote screen was turned off on the PC.");
+    else broadcast({ t: "mode", mode: m.mode });
+    renderViewers();
+  } else if (m.t === "kick") {
+    if (m.vid) drop(m.vid, m.why || "The PC ended the session.");
+    else stopAll(m.why || "The PC ended the session.");
+  } else if (m.t === "code") {
+    key = EF.pairingKey(m.code);
+  }
+}
+
+/* The Android app can't hand its screen to a web page directly: it serves the
+ * latest screen as a JPEG at /frame, and this draws each one on a canvas whose
+ * stream goes to the viewers. */
+function frameStream() {
+  const canvas = document.createElement("canvas");
+  canvas.width = cfg.w || 1280;
+  canvas.height = cfg.h || 800;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const s = canvas.captureStream(0);
+  const track = s.getVideoTracks()[0];
+  let seq = 0, running = true, last = 0;
+  const push = () => { last = Date.now(); if (track.requestFrame) track.requestFrame(); };
+  (async () => {
+    while (running) {
+      try {
+        const r = await fetch(`/frame?t=${TOK}&after=${seq}`);
+        if (r.status === 200) {
+          seq = Number(r.headers.get("X-Seq")) || seq + 1;
+          const bmp = await createImageBitmap(await r.blob());
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width; canvas.height = bmp.height;
+            if (cfg) { cfg.w = bmp.width; cfg.h = bmp.height; }
+          }
+          ctx.drawImage(bmp, 0, 0);
+          if (bmp.close) bmp.close();
+          push();
+        } else {
+          if (Date.now() - last > 1000) push();      // a still screen keeps the stream alive
+          if (r.status !== 204) await sleep(300);
+        }
+      } catch (_) {
+        await sleep(500);
+      }
+    }
+  })();
+  s.halt = () => { running = false; };
+  return Promise.resolve(s);
+}
+
+async function capture() {
+  if (stream) return stream;
+  if (capturing) return capturing;
+  const source = cfg && cfg.source === "frames" ? frameStream() : navigator.mediaDevices.getDisplayMedia({
+    video: { displaySurface: "monitor", frameRate: { ideal: 30, max: 30 } },
+    audio: false, monitorTypeSurfaces: "include", selfBrowserSurface: "include",
+    surfaceSwitching: "exclude", systemAudio: "exclude",
+  });
+  capturing = source.then((s) => {
+    stream = s;
+    const t = s.getVideoTracks()[0];
+    try { t.contentHint = "detail"; } catch (_) {}
+    const st = t.getSettings();
+    if (cfg) { cfg.w = st.width; cfg.h = st.height; }
+    t.onended = () => {
+      stream = null;
+      log("screen capture stopped");
+      stopAll("The PC stopped sharing its screen.");
+    };
+    return s;
+  }).finally(() => { capturing = null; });
+  return capturing;
+}
+function release() {
+  if (stream) {
+    if (stream.halt) stream.halt();
+    stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    stream = null;
+  }
+}
+
+function online(which, on) {
+  const was = up.peerjs || up.ntfy || up.mqtt;
+  if (which === "mqtt") up.mqtt = mqtts.some((c) => c.open);
+  else up[which] = on;
+  const now = up.peerjs || up.ntfy || up.mqtt;
+  if (now) setState("online", "Internet access on");
+  else setState("error", "Offline - reconnecting…");
+  if (now !== was || (now && on)) tell({ t: "status", state: now ? "online" : "offline", via: which });
+}
+
+function startNtfy() {
+  if (ntfy) ntfy.close();
+  ntfy = new EF.Ntfy(cfg.ntfy, EF.topic(cfg.id), {
+    onopen: () => online("ntfy", true),
+    onclose: (was) => { if (was) online("ntfy", false); },
+    onmessage: (m) => {
+      if (m.type === "OFFER" && typeof m.src === "string" && /^edgeflow-v-[0-9a-f]{8,40}$/.test(m.src)) {
+        log("ntfy: OFFER");
+        onOffer(m.src, m.payload, "ntfy").catch((err) => log("offer failed: " + err));
+      }
+    },
+  });
+}
+
+function startMqtt() {
+  mqtts.forEach((c) => c.close());
+  const brokers = cfg.mqtt || EF.DEFAULT_MQTT;
+  mqtts = brokers.map((url) => new EF.Mqtt(url, EF.mqttTopic(EF.topic(cfg.id)), {
+    onopen: () => { log("mqtt: open " + url.split("/")[2]); online("mqtt", true); },
+    onclose: (was) => { if (was) online("mqtt", false); },
+    onmessage: (m) => {
+      if (m.type === "OFFER" && typeof m.src === "string" && /^edgeflow-v-[0-9a-f]{8,40}$/.test(m.src)) {
+        log("mqtt: OFFER");
+        onOffer(m.src, m.payload, "mqtt").catch((err) => log("offer failed: " + err));
+      }
+    },
+  }));
+}
+
+let retry = 1000;
+function startSignal() {
+  if (signal) signal.close();
+  setState("", "Connecting to the internet…");
+  signal = new EF.Signal(cfg.signal, EF.peerId(cfg.id), {
+    onopen: () => {
+      retry = 1000;
+      online("peerjs", true);
+    },
+    onmessage: (m) => {
+      if (m.type !== "HEARTBEAT") log(`signal: ${m.type} from ${String(m.src || "?").slice(0, 24)}`);
+      if (m.type === "OFFER") onOffer(m.src, m.payload, "peerjs").catch((err) => log("offer failed: " + err));
+      else if (m.type === "LEAVE" || m.type === "EXPIRE") { if (viewers.has(m.src)) drop(m.src, ""); }
+    },
+    onerror: (msg, code) => {
+      log("peerjs: " + msg);
+      if (!up.ntfy && !up.mqtt) tell({ t: "status", state: "error", msg, code: code || "" });
+    },
+    onclose: () => {
+      if (signal && signal.closed) return;
+      online("peerjs", false);
+      setTimeout(() => { if (cfg) startSignal(); }, retry);
+      retry = Math.min(retry * 2, 30000);
+    },
+  });
+}
+
+function reply(dst, payload, via) {
+  const body = Object.assign({ ef: 1 }, payload);
+  if (via === "ntfy") { if (ntfy) ntfy.publish(dst, { type: "ANSWER", src: EF.topic(cfg.id), payload: body }); }
+  else if (via === "mqtt") {
+    mqtts.forEach((c) => c.publish(EF.mqttTopic(dst), { type: "ANSWER", src: EF.topic(cfg.id), payload: body }));
+  }
+  else if (signal) signal.send("ANSWER", dst, body);
+}
+
+async function onOffer(src, p, via) {
+  if (!p || p.ef !== 1 || typeof p.sdp !== "string" || !src) return;
+  // the viewer sends its offer both ways: answer only the first copy
+  if (seen.includes(p.proof)) return;
+  seen.push(p.proof);
+  if (seen.length > 50) seen.shift();
+  // answer on every route the viewer listens on, not only the one the offer
+  // came by: one route can work one way and fail the other (mobile networks)
+  const back = (p && typeof p.back === "object" && p.back) || {};
+  const reply_ = (d, body) => {
+    reply(d, body, via);
+    const peer = typeof back.peerjs === "string" && /^efv-[0-9a-f]{8,40}$/.test(back.peerjs) ? back.peerjs : "";
+    const topic = typeof back.topic === "string" && /^edgeflow-v-[0-9a-f]{8,40}$/.test(back.topic) ? back.topic : "";
+    if (peer && via !== "peerjs") reply(peer, body, "peerjs");
+    if (topic && via !== "ntfy") reply(topic, body, "ntfy");
+    if (topic && via !== "mqtt") reply(topic, body, "mqtt");
+  };
+  if (!cfg || cfg.mode === "off") return reply_(src, { error: "Remote screen is turned off on this PC." });
+  const now = Date.now();
+  while (fails.length && now - fails[0] > 60000) fails.shift();
+  if (fails.length >= 5) return reply_(src, { error: "Too many wrong codes. Wait a minute and try again." });
+  if (!EF.same(EF.proof(key, "edgeflow-web-offer:", p.sdp), p.proof)) {
+    fails.push(now);
+    log(`wrong pairing code from ${String(p.name || "a browser").slice(0, 40)}`);
+    return reply_(src, { error: "Wrong pairing code." });
+  }
+  if (viewers.has(src)) drop(src, "");
+  if (viewers.size >= MAX_VIEWERS) return reply_(src, { error: "Too many devices are viewing this PC." });
+  let s;
+  try { s = await capture(); }
+  catch (err) {
+    tell({ t: "status", state: "error", msg: "capture failed: " + err });
+    return reply_(src, { error: "The PC couldn't capture its screen." });
+  }
+  const pc = new RTCPeerConnection({ iceServers: cfg.ice || EF.DEFAULT_ICE });
+  const v = { pc, dc: null, name: String(p.name || "Browser").slice(0, 60), connected: false, route: "" };
+  viewers.set(src, v);
+  pc.ondatachannel = (e) => {
+    v.dc = e.channel;
+    v.dc.onopen = () => {
+      v.dc.send(JSON.stringify({ t: "mode", mode: cfg.mode }));
+    };
+    v.dc.onmessage = (ev) => onInput(src, ev.data);
+    v.dc.onclose = () => drop(src, "");
+  };
+  pc.onconnectionstatechange = async () => {
+    const st = pc.connectionState;
+    if (st === "connected" && !v.connected) {
+      v.connected = true;
+      v.route = await EF.route(pc);
+      tell({ t: "viewer", vid: src, name: v.name, state: "connected", route: v.route });
+      renderViewers();
+    } else if (st === "failed" || st === "closed") {
+      drop(src, "");
+    } else if (st === "disconnected") {
+      setTimeout(() => { if (pc.connectionState === "disconnected") drop(src, ""); }, 8000);
+    }
+  };
+  await pc.setRemoteDescription({ type: "offer", sdp: p.sdp });
+  for (const t of s.getVideoTracks()) pc.addTrack(t, s);
+  await pc.setLocalDescription(await pc.createAnswer());
+  for (const sender of pc.getSenders()) {
+    try {
+      const prm = sender.getParameters();
+      if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}];
+      prm.encodings[0].maxBitrate = cfg.bitrate || 3000000;
+      prm.encodings[0].maxFramerate = 30;
+      prm.degradationPreference = "maintain-resolution";
+      await sender.setParameters(prm);
+    } catch (_) {}
+  }
+  await EF.gathered(pc, 4000);
+  const sdp = pc.localDescription.sdp;
+  reply_(src, { sdp, proof: EF.proof(key, "edgeflow-web-answer:", sdp + ":" + p.proof),
+               name: cfg.name, mode: cfg.mode, w: cfg.w || 0, h: cfg.h || 0 });
+  // a viewer that never connects is dropped
+  setTimeout(() => { if (viewers.get(src) === v && !v.connected) drop(src, ""); }, 30000);
+}
+
+function onInput(src, data) {
+  const v = viewers.get(src);
+  if (!v || !cfg) return;
+  let m; try { m = JSON.parse(data); } catch (_) { return; }
+  v.seen = Date.now();
+  if (m && m.t === "ping") {
+    // keep-alive: say how many video frames went out, so the viewer can tell
+    // a frozen picture (frames sent, none arriving) from a screen that's still
+    v.pings = (v.pings || 0) + 1;
+    framesSent(v.pc).then((f) => {
+      if (v.dc && v.dc.readyState === "open") { try { v.dc.send(JSON.stringify({ t: "pong", n: m.n, f })); } catch (_) {} }
+    });
+    return;
+  }
+  if (cfg.mode !== "control") return;
+  if (m && typeof m.text === "string") tell({ t: "text", vid: src, text: m.text.slice(0, 2000) });
+  else if (m && m.ev && typeof m.ev === "object") tell({ t: "in", vid: src, ev: m.ev });
+}
+
+async function framesSent(pc) {
+  let n = -1;
+  try {
+    (await pc.getStats()).forEach((r) => {
+      if (r.type === "outbound-rtp" && (r.kind === "video" || r.mediaType === "video")) n = Math.max(n, r.framesSent || 0);
+    });
+  } catch (_) {}
+  return n;
+}
+
+// a viewer that pinged before and then went quiet for 20 s is gone (its phone
+// lost the network or slept): free its place so it can come back at once
+setInterval(() => {
+  const now = Date.now();
+  for (const [src, v] of viewers) {
+    if (v.connected && v.pings && now - (v.seen || now) > 20000) drop(src, "");
+  }
+}, 5000);
+
+function broadcast(obj) {
+  const s = JSON.stringify(obj);
+  for (const v of viewers.values()) {
+    if (v.dc && v.dc.readyState === "open") { try { v.dc.send(s); } catch (_) {} }
+  }
+}
+
+function drop(src, why) {
+  const v = viewers.get(src);
+  if (!v) return;
+  viewers.delete(src);
+  if (why && v.dc && v.dc.readyState === "open") { try { v.dc.send(JSON.stringify({ t: "bye", why })); } catch (_) {} }
+  setTimeout(() => { try { v.pc.close(); } catch (_) {} }, why ? 300 : 0);
+  if (v.connected) tell({ t: "viewer", vid: src, name: v.name, state: "gone" });
+  renderViewers();
+  if (!viewers.size) setTimeout(() => { if (!viewers.size) release(); }, 2000);
+}
+function stopAll(why) { for (const id of Array.from(viewers.keys())) drop(id, why); }
+</script>
+</body>
+</html>

@@ -350,5 +350,37 @@ class TestSpeakerSync(unittest.TestCase):
             self.assertNotIn("LD_LIBRARY_PATH_ORIG", env)
 
 
+class TestFourDevices(unittest.TestCase):
+    def test_four_devices_one_per_edge_fifth_turned_away(self):
+        from edgeflow import transport
+        tmp = tempfile.mkdtemp(prefix="edgeflow-test-")
+        host = Agent(PeerInfo("h1", "desk", "linux", 1920, 1080), FakeBackend(1920, 1080),
+                     "482-913", port=0, cert_dir=tmp)
+        host._start_clip_watch = lambda broadcast: None
+        host._start_beacon = lambda port: None
+        port = host.start_host(Layout(1920, 1080, cooldown=0.0))
+        conns = []
+        try:
+            for i, side in enumerate(["left", "right", "top", "bottom"], 1):
+                c = transport.connect("127.0.0.1", port, "482-913",
+                                      PeerInfo(f"t{i}", f"tab{i}", "android", 1920, 1200, side),
+                                      use_tls=False)
+                c.start(); conns.append(c)
+            self.assertTrue(wait_for(lambda: len(host.layout.devices()) == 4))
+            closed = []
+            fifth = transport.connect("127.0.0.1", port, "482-913",
+                                      PeerInfo("t5", "tab5", "android", 1920, 1200),
+                                      use_tls=False)
+            fifth.on_close = lambda c, why: closed.append(why)
+            fifth.start()
+            self.assertTrue(wait_for(lambda: closed), "fifth device was left hanging")
+            self.assertIn("four sides", closed[0])
+            self.assertEqual(len(host.layout.devices()), 4)
+        finally:
+            for c in conns:
+                c.close()
+            host.stop()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

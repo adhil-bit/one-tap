@@ -9,7 +9,7 @@ description = "One mouse, keyboard, clipboard and speakers across all your devic
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = ["cryptography>=41"]
+dependencies = ["cryptography>=41", "pillow>=9.2"]
 
 [project.scripts]
 edgeflow = "edgeflow.cli:main"
@@ -19,3 +19,6 @@ packages = [
     "edgeflow",
     "edgeflow.backends",
 ]
+
+[tool.setuptools.package-data]
+edgeflow = ["web/*"]

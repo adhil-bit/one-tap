@@ -30,6 +30,11 @@ object Wire {
     const val PING = "ping"
     const val PONG = "pong"
     const val BYE = "bye"
+    // remote screen (see edgeflow/screen.py)
+    const val SFRAME = "sframe"
+    const val SCUR = "scur"
+    const val SACK = "sack"
+    const val SIN = "sin"
 
     fun pairingKey(code: String): ByteArray {
         val norm = code.filter { it.isLetterOrDigit() }.uppercase()
@@ -102,7 +107,12 @@ class NetClient(
     private val edge: String,
     private val onEvent: (Frame) -> Unit,
     private val onClosed: (String) -> Unit,
+    /** "" = sit on a screen edge; "screen" = remote screen viewer */
+    private val role: String = "",
 ) {
+    /** The PC's WELCOME header: name, w, h, caps. */
+    var welcome: JSONObject = JSONObject()
+        private set
     val isOpen: Boolean get() = running
     private var socket: Socket? = null
     private var out: OutputStream? = null
@@ -134,6 +144,7 @@ class NetClient(
             .put("h", height)
             .put("edge", edge)
             .put("proof", Wire.proof(key, nonce, deviceName))
+        if (role.isNotEmpty()) auth.put("role", role)
         out!!.write(Wire.pack(Wire.AUTH, auth))
         out!!.flush()
         val reply = readUntil(reader, Wire.WELCOME, timeoutMs)
@@ -143,6 +154,7 @@ class NetClient(
             socket = null
             throw IllegalStateException("wrong pairing code")
         }
+        welcome = reply.header
         s.soTimeout = 0
         running = true
         Thread({

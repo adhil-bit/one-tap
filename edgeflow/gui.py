@@ -151,6 +151,7 @@ class Session:
         agent.on_shortcut = self.on_shortcut
         agent.on_notify = self.on_notify
         agent.on_file = self.on_file
+        agent.screen_mode = cfg.get("screen_access", "control")
         try:
             agent.start_host(layout)
         except BaseException:
@@ -162,6 +163,11 @@ class Session:
         self.agent, self.mode = agent, "host"
         if cfg.get("share_audio", True):
             self.set_audio(True)
+        if cfg.get("internet") and cfg.get("internet_id"):
+            err = self.set_internet(True, cfg)
+            if err:
+                from .util import emit
+                emit(f"[edgeflow] internet: {err}")
 
     def set_audio(self, on: bool) -> None:
         """Speaker sync: send this PC's sound to connected devices."""
@@ -171,6 +177,44 @@ class Session:
             self.agent.enable_audio()
         elif not on:
             self.agent.disable_audio()
+
+    def set_internet(self, on: bool, cfg: dict) -> str:
+        """Internet access on/off. Returns an error message ('' if fine)."""
+        if self.agent is None or self.mode != "host":
+            return ""
+        if not on:
+            self.agent.stop_internet()
+            return ""
+        from .internet import InternetUnavailable, signal_from_url
+        try:
+            self.agent.start_internet(cfg, signal=signal_from_url(cfg.get("signal_url", "")))
+        except InternetUnavailable as exc:
+            return str(exc)
+        except Exception as exc:  # noqa: BLE001
+            return f"Internet access failed: {exc}"
+        return ""
+
+    def internet_info(self) -> dict | None:
+        if self.agent is None or self.mode != "host" or self.agent.internet is None:
+            return None
+        return self.agent.internet.info()
+
+    def set_screen_mode(self, mode: str) -> None:
+        """Remote screen: control | view | off."""
+        if self.agent is not None and self.mode == "host":
+            self.agent.set_screen_mode(mode)
+
+    def screen_viewers(self) -> list[dict]:
+        if self.agent is None or self.mode != "host":
+            return []
+        try:
+            return self.agent.screen_viewers()
+        except Exception:
+            return []
+
+    def stop_screens(self) -> None:
+        if self.agent is not None and self.mode == "host":
+            self.agent.stop_screens()
 
     def start_join(self, cfg: dict, host: str, code: str) -> None:
         from .agent import Agent
@@ -592,6 +636,34 @@ def run() -> int:
             mtitle.configure(text=f"Allow {macperm.missing_text(st)} for edgeflow")
             root.after(2000, recheck)
         root.after(100, recheck)
+
+    # remote screen: always visible while someone sees this screen
+    RED, RED_SOFT, RED_LINE = "#B91C1C", "#FDECEC", "#F5C2C2"
+    sbanner = tk.Frame(body, background=RED_SOFT, padx=16, pady=10,
+                       highlightthickness=1, highlightbackground=RED_LINE)
+    sb_text = label(sbanner, "", "btn", RED, RED_SOFT)
+    sb_text.pack(side="left", fill="x", expand=True, anchor="w")
+    sb_stop = Pill(sbanner, "Stop", lambda: threading.Thread(
+        target=session.stop_screens, daemon=True).start(), kind="danger", height=32,
+        width=90, bg=RED_SOFT)
+    sb_stop.pack(side="right")
+    sb_state = {"key": None}
+
+    def render_screen_banner() -> None:
+        viewers = session.screen_viewers()
+        key = repr([(v["viewer"], v["mode"]) for v in viewers])
+        if key == sb_state["key"]:
+            return
+        sb_state["key"] = key
+        if not viewers:
+            sbanner.pack_forget()
+            return
+        names = ", ".join(v["viewer"] for v in viewers)
+        verb = "controlling" if any(v["mode"] == "control" for v in viewers) else "viewing"
+        sb_text.configure(text=f"●  {names} {'is' if len(viewers) == 1 else 'are'} "
+                               f"{verb} this screen")
+        sbanner.pack(fill="x", pady=(12, 0), before=scroll_box)
+
     c_out, conn = card(share)
     c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
     label(conn, "Connect a phone or tablet", "h2").pack(anchor="w")
@@ -834,6 +906,25 @@ def run() -> int:
     join_btn = Pill(left, "Connect", width=140, height=40)
     join_btn.pack(anchor="w")
 
+    def open_remote_viewer() -> None:
+        # the viewer page that ships with the app works offline from disk; a
+        # viewer_url in the config (e.g. the GitHub Pages copy) wins
+        import pathlib
+        import webbrowser
+        from .internet import WEB_DIR
+        url = cfg.get("viewer_url") or ""
+        page = pathlib.Path(WEB_DIR, "index.html")
+        if not url and page.exists():
+            url = page.resolve().as_uri()
+        webbrowser.open(url or "https://adhil-bit.github.io/one-tap/")
+
+    label(left, "FROM ANYWHERE", "small", MUTED).pack(anchor="w", pady=(22, 0))
+    autowrap(label(left, "See and control another PC, a tablet or a phone over the "
+                         "internet: turn on \"from anywhere\" on that device, then type "
+                         "its ID and code in the viewer.", "small", MUTED)).pack(
+        anchor="w", fill="x", pady=(2, 8))
+    link(left, "Open remote viewer", open_remote_viewer).pack(anchor="w")
+
     fh = tk.Frame(right, background=CARD)
     fh.pack(fill="x")
     label(fh, "PCs on this Wi-Fi", "h2").pack(side="left")
@@ -979,7 +1070,153 @@ def run() -> int:
     pref_row(gc, "share_audio", "Speaker sync: play this PC's sound on devices", True,
              lambda v: threading.Thread(target=session.set_audio, args=(v,),
                                         daemon=True).start())
+
+    # remote screen access: Allow control / View only / Off
+    srow = tk.Frame(gc, background=CARD)
+    srow.pack(fill="x", pady=(10, 0))
+    autowrap(label(srow, "Remote screen: phones and tablets can see this PC's screen",
+                   "small")).pack(anchor="w", fill="x")
+    seg_row = tk.Frame(srow, background=CARD)
+    seg_row.pack(anchor="w", pady=(6, 0))
+    screen_choice = {"v": cfg.get("screen_access", "control")}
+    screen_pills: dict = {}
+
+    def pick_screen(choice: str) -> None:
+        screen_choice["v"] = choice
+        cfg["screen_access"] = choice
+        config.save(cfg)
+        for m, pill in screen_pills.items():
+            pill.config_(kind="primary" if m == choice else "ghost")
+        threading.Thread(target=session.set_screen_mode, args=(choice,),
+                         daemon=True).start()
+
+    for s_mode, s_text in (("control", "Allow control"), ("view", "View only"),
+                           ("off", "Off")):
+        s_pill = Pill(seg_row, s_text, lambda m=s_mode: pick_screen(m),
+                      kind="primary" if screen_choice["v"] == s_mode else "ghost",
+                      height=30)
+        s_pill.pack(side="left", padx=(0, 6))
+        screen_pills[s_mode] = s_pill
     settings.rowconfigure(0, weight=1)
+
+    # ---- Internet access (Share tab) -----------------------------------------------
+    from .internet import VIEWER_URL, new_id, pretty_id
+    i_out, ic = card(share)
+    i_out.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+    i_top = tk.Frame(ic, background=CARD)
+    i_top.pack(fill="x")
+    i_text = tk.Frame(i_top, background=CARD)
+    i_text.pack(side="left", fill="x", expand=True)
+    label(i_text, "Access this PC from anywhere", "h2").pack(anchor="w")
+    viewer_url = cfg.get("viewer_url") or VIEWER_URL
+    autowrap(label(i_text, f"Open {viewer_url} on any phone, tablet or laptop, then type "
+                           "this PC's ID and the pairing code. Free, encrypted, no account. "
+                           "Needs Chrome, Edge or Chromium on this PC.", "small", MUTED)
+             ).pack(anchor="w", fill="x", pady=(2, 0))
+    i_detail = tk.Frame(ic, background=CARD)
+    i_ids = tk.Frame(i_detail, background=CARD)
+    i_ids.pack(anchor="w", fill="x", pady=(8, 0))
+    i_idcol = tk.Frame(i_ids, background=CARD)
+    i_idcol.pack(side="left", padx=(0, 36))
+    label(i_idcol, "PC ID", "small", MUTED).pack(anchor="w")
+    i_id = label(i_idcol, "", "h1", ACCENT)
+    i_id.pack(anchor="w")
+    i_codecol = tk.Frame(i_ids, background=CARD)
+    i_codecol.pack(side="left")
+    label(i_codecol, "PAIRING CODE", "small", MUTED).pack(anchor="w")
+    label(i_codecol, textvariable=code_var, font="h1", fg=ACCENT).pack(anchor="w")
+    i_state = label(i_detail, "", "small", MUTED)
+    i_state.pack(anchor="w")
+    i_links = tk.Frame(i_detail, background=CARD)
+    i_links.pack(anchor="w", pady=(6, 0))
+    i_last = {"key": None}
+
+    def internet_toggle(on: bool) -> None:
+        cfg["internet"] = on
+        if on and not cfg.get("internet_id"):
+            cfg["internet_id"] = new_id()
+        config.save(cfg)
+        i_last["key"] = None
+
+        def work() -> None:
+            err = session.set_internet(on, cfg)
+            if err:
+                results.put(("inet_err", err))
+        threading.Thread(target=work, name="ef-internet", daemon=True).start()
+
+    def copy_link() -> None:
+        root.clipboard_clear()
+        root.clipboard_append(f"{viewer_url}#id={cfg.get('internet_id', '')}")
+        append_log("viewer link copied - send it to your phone, tablet or laptop")
+
+    def new_pc_id() -> None:
+        if not messagebox.askyesno("edgeflow", "Make a new ID for this PC? Devices that "
+                                   "saved the old ID will need the new one."):
+            return
+        cfg["internet_id"] = new_id()
+        config.save(cfg)
+        if cfg.get("internet"):
+            internet_toggle(True)
+        i_last["key"] = None
+
+    def relay_dialog() -> None:
+        win = tk.Toplevel(root)
+        win.title("Relay for mobile data")
+        win.configure(background=CARD, padx=18, pady=16)
+        win.transient(root)
+        autowrap(label(win, "Most networks connect directly. When both sides are on mobile "
+                            "data (Jio, Airtel...) a relay may be needed. Make a free account "
+                            "at metered.ca (Open Relay, 20 GB a month free) and paste its TURN "
+                            "details here.", "small", MUTED), 36).pack(anchor="w", fill="x")
+        vars_ = {}
+        for k, title in (("turn_url", "TURN URL(s), comma separated"),
+                         ("turn_user", "Username"), ("turn_pass", "Password")):
+            label(win, title.upper(), "small", MUTED).pack(anchor="w", pady=(10, 0))
+            v = tk.StringVar(value=cfg.get(k, ""))
+            entry(win, v, width=40).pack(anchor="w", fill="x")
+            vars_[k] = v
+
+        def save() -> None:
+            for k, v in vars_.items():
+                cfg[k] = v.get().strip()
+            config.save(cfg)
+            win.destroy()
+            if cfg.get("internet"):
+                internet_toggle(True)
+        Pill(win, "Save", save, height=34).pack(anchor="w", pady=(14, 0))
+
+    link(i_links, "Copy viewer link", copy_link).pack(side="left")
+    link(i_links, "Open viewer", lambda: __import__("webbrowser").open(viewer_url)).pack(
+        side="left", padx=(16, 0))
+    link(i_links, "Relay (mobile data)", relay_dialog).pack(side="left", padx=(16, 0))
+    link(i_links, "New ID", new_pc_id).pack(side="left", padx=(16, 0))
+    Switch(i_top, bool(cfg.get("internet", False)), internet_toggle).pack(side="right",
+                                                                         anchor="n")
+
+    def render_internet() -> None:
+        info = session.internet_info()
+        key = (cfg.get("internet"), cfg.get("internet_id"), repr(info), session.mode)
+        if key == i_last["key"]:
+            return
+        i_last["key"] = key
+        if not cfg.get("internet"):
+            i_detail.pack_forget()
+            return
+        i_detail.pack(anchor="w", fill="x")
+        i_id.configure(text=pretty_id(cfg.get("internet_id", "")))
+        if session.mode != "host":
+            text, color = "Starts when you share this PC", MUTED
+        elif info is None:
+            text, color = "Off", MUTED
+        else:
+            text, color = {
+                "starting": ("Starting…", MUTED),
+                "online": ("● Online" + (f" - {info['viewers']} connected" if info["viewers"]
+                                         else " - waiting for a device"), GOOD),
+                "offline": ("No internet - retrying", "#B45309"),
+                "error": (info.get("message") or "Error", DANGER),
+            }.get(info["state"], (info["state"], MUTED))
+        i_state.configure(text=text, foreground=color)
 
     # ---- toasts (phone notifications, received screenshots) ------------------
     toasts: list = []
@@ -1071,12 +1308,13 @@ def run() -> int:
 
     # ---- one column on narrow windows ------------------------------------------------
     def relayout(narrow: bool) -> None:
-        for w in (c_out, d_out, q_out, s_out, f_out, g_out, left, right):
+        for w in (c_out, d_out, q_out, i_out, s_out, f_out, g_out, left, right):
             w.grid_forget()
         if narrow:
             c_out.grid(row=0, column=0, columnspan=2, sticky="nsew")
             d_out.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
             q_out.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+            i_out.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(16, 0))
             s_out.grid(row=0, column=0, columnspan=2, sticky="nsew")
             f_out.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
             g_out.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
@@ -1088,6 +1326,7 @@ def run() -> int:
             c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
             d_out.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
             q_out.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+            i_out.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(16, 0))
             s_out.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(0, 8))
             f_out.grid(row=0, column=1, sticky="new", padx=(8, 0))
             g_out.grid(row=1, column=1, sticky="new", padx=(8, 0), pady=(16, 0))
@@ -1283,6 +1522,9 @@ def run() -> int:
                     (messagebox.showinfo if ok else messagebox.showwarning)(
                         "edgeflow", text)
                     continue
+                if kind == "inet_err":
+                    messagebox.showwarning("edgeflow", msg)
+                    continue
                 if kind == "notify":
                     show_notification(*msg)
                     continue
@@ -1310,6 +1552,8 @@ def run() -> int:
         except queue.Empty:
             pass
         render_devices()
+        render_screen_banner()
+        render_internet()
         root.after(400, tick)
 
     def on_close() -> None:

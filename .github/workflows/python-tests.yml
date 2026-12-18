@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb xauth libx11-6 libxtst6 libgl1
-          python3 -m pip install --quiet cryptography
+          python3 -m pip install --quiet cryptography pillow playwright
           python3 -c "import cryptography; print('cryptography', cryptography.__version__)"
           python3 -c "import ctypes.util as u; print('libX11', u.find_library('X11'), 'libXtst', u.find_library('Xtst'))"
           command -v Xvfb xvfb-run xauth || true
@@ -48,6 +48,15 @@ jobs:
             python3 -X faulthandler -m unittest discover -s tests -p "test_x11.py" -v 2>&1 | tee x11.log
           xvfb-run -a --server-args="-screen 0 1920x1080x24" \
             python3 -X faulthandler -m unittest discover -s tests -p "test_x11_e2e.py" -v 2>&1 | tee -a x11.log
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            python3 -X faulthandler -m unittest discover -s tests -p "test_screen.py" -v 2>&1 | tee -a x11.log
+          # internet access: the PC side in the runner's Google Chrome, the viewer in a
+          # second Chrome, through a local stand-in of the PeerJS signaling server ...
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            python3 -X faulthandler -m unittest discover -s tests -p "test_internet.py" -v 2>&1 | tee -a x11.log
+          # ... and once through the real free PeerJS server and public STUN
+          EDGEFLOW_TEST_PUBLIC=1 xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            python3 -X faulthandler -m unittest tests.test_internet.TestPublicSignaling -v 2>&1 | tee -a x11.log
 
       - name: CLI smoke test
         run: |
@@ -70,6 +79,8 @@ jobs:
                                  or "assert" in l.lower())][-12:]
               detail = " | ".join(i[:160] for i in (interesting or text.splitlines()[-8:]))
               print(f"::error title={name}::{detail}"[:4000])
+              for l in [l for l in text.splitlines() if "EFDEBUG" in l][-6:]:
+                  print(f"::error title={name} debug::{l[:3000]}")
           PY
 
       - name: Upload logs

@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>edgeflow · your PC from anywhere</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0F1115">
+<style>
+  :root { color-scheme: light dark; --bg:#F4F6FB; --card:#fff; --text:#141822; --muted:#6B7385;
+          --accent:#2563EB; --accentSoft:#E8EFFE; --good:#16A34A; --warn:#B45309; --danger:#DC2626;
+          --line:#E4E7EF; --chip:rgba(26,29,36,.82); }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0F1115; --card:#1A1D24; --text:#F2F4F8; --muted:#9AA2B2; --accent:#4C82F7;
+            --accentSoft:#1E2A44; --good:#34C368; --warn:#F5B83D; --danger:#F26B6B; --line:#2A2E38; }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+               font:15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif; }
+  button { font:inherit; }
+  /* ---- connect screen */
+  #connect { min-height:100%; display:flex; align-items:center; justify-content:center; padding:24px; }
+  .card { width:100%; max-width:400px; background:var(--card); border:1px solid var(--line);
+          border-radius:20px; padding:26px 24px; box-shadow:0 10px 30px rgba(0,0,0,.06); }
+  .brand { display:flex; align-items:center; gap:12px; margin-bottom:18px; }
+  .logo { width:40px; height:40px; border-radius:10px; background:var(--accent); display:grid; place-items:center; }
+  .brand h1 { font-size:20px; margin:0; } .brand p { margin:0; color:var(--muted); font-size:13px; }
+  label { display:block; font-size:12px; font-weight:600; letter-spacing:.4px; color:var(--muted);
+          text-transform:uppercase; margin:14px 0 6px; }
+  input[type=text], input[type=password] { width:100%; padding:12px 14px; font-size:20px; letter-spacing:1px;
+          border:1px solid var(--line); border-radius:12px; background:var(--bg); color:var(--text); outline:none; }
+  input:focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--accentSoft); }
+  .row { display:flex; align-items:center; gap:8px; margin-top:12px; color:var(--muted); font-size:13px; }
+  .primary { width:100%; margin-top:18px; padding:13px; border:0; border-radius:24px; background:var(--accent);
+             color:#fff; font-weight:600; font-size:16px; cursor:pointer; }
+  .primary:disabled { opacity:.6; cursor:default; }
+  #msg { margin-top:14px; font-size:14px; min-height:20px; }
+  #msg.err { color:var(--danger); } #msg.busy { color:var(--muted); }
+  .help { margin-top:18px; color:var(--muted); font-size:12.5px; border-top:1px solid var(--line); padding-top:14px; }
+  /* ---- session */
+  #session { position:fixed; inset:0; background:#000; display:none; overflow:hidden; touch-action:none;
+             user-select:none; -webkit-user-select:none; }
+  #stage { position:absolute; left:0; top:0; width:100%; height:100%; transform-origin:0 0; }
+  video { width:100%; height:100%; object-fit:contain; display:block; background:#000; pointer-events:none; }
+  .chip { background:var(--chip); color:#fff; border:0; border-radius:18px; padding:8px 14px; font-size:14px;
+          min-height:40px; cursor:pointer; white-space:nowrap; backdrop-filter:blur(6px); }
+  .chip.on { background:var(--accent); }
+  #top { position:absolute; left:12px; top:calc(10px + env(safe-area-inset-top)); display:flex; flex-direction:column;
+         gap:8px; align-items:flex-start; pointer-events:none; }
+  #pill { font-size:12.5px; min-height:0; padding:6px 12px; }
+  #hint { font-size:13px; min-height:0; padding:8px 12px; max-width:80vw; white-space:normal; display:none; }
+  #bottom { position:absolute; left:0; right:0; bottom:calc(10px + env(safe-area-inset-bottom)); display:flex;
+            flex-direction:column; align-items:center; gap:8px; pointer-events:none; }
+  #bottom > div { pointer-events:auto; display:flex; gap:8px; max-width:100%; overflow-x:auto; padding:0 8px;
+                  scrollbar-width:none; }
+  #keys { display:none !important; }
+  #keys.show { display:flex !important; }
+  #ta { position:absolute; left:-1000px; top:0; width:10px; height:10px; opacity:0; }
+  #banner { position:absolute; inset:0; display:none; align-items:center; justify-content:center; padding:24px;
+            background:rgba(0,0,0,.55); }
+  #banner .card { text-align:center; }
+  #banner h2 { margin:0 0 6px; font-size:18px; }
+  #banner p { margin:0 0 4px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div id="connect">
+  <div class="card">
+    <div class="brand">
+      <div class="logo"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z" fill="#fff"/></svg></div>
+      <div><h1>edgeflow</h1><p>See and control your PC from anywhere</p></div>
+    </div>
+    <form id="form" autocomplete="off">
+      <label for="pcid">PC ID</label>
+      <input id="pcid" type="text" inputmode="numeric" placeholder="482 913 117" autocomplete="off">
+      <label for="code">Pairing code</label>
+      <input id="code" type="password" placeholder="shown in edgeflow on the PC" autocomplete="off" autocapitalize="characters">
+      <div class="row"><input id="remember" type="checkbox" checked><span>Remember on this device</span></div>
+      <button class="primary" id="go" type="submit">Connect</button>
+      <div id="msg"></div>
+    </form>
+    <div class="help">On the PC: edgeflow → <b>Share this PC</b> → turn on <b>Access this PC from
+      anywhere</b>. It shows the ID.
+      The screen goes straight to this device when it can, encrypted, never stored anywhere.</div>
+  </div>
+</div>
+
+<div id="session">
+  <div id="stage"><video id="video" autoplay playsinline muted></video></div>
+  <div id="top"><div class="chip" id="pill">Connecting…</div><div class="chip" id="hint"></div></div>
+  <div id="bottom">
+    <div id="keys"></div>
+    <div id="bar">
+      <button class="chip" id="bClose">✕ Close</button>
+      <button class="chip" id="bKb">⌨ Keyboard</button>
+      <button class="chip" id="bMode">👆 Touch</button>
+      <button class="chip" id="bFit" style="display:none">Fit screen</button>
+      <button class="chip" id="bFull">⛶ Full screen</button>
+    </div>
+  </div>
+  <textarea id="ta" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+  <div id="banner"><div class="card"><h2 id="bTitle"></h2><p id="bText"></p>
+    <button class="primary" id="bAgain">Connect again</button>
+    <button class="chip" id="bBack" style="margin-top:10px">Back</button></div></div>
+</div>
+
+<script src="common.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const P = new URLSearchParams((location.hash || "").replace(/^#/, "") + "&" + location.search.replace(/^\?/, ""));
+const store = {
+  get(k) { try { return localStorage.getItem("ef." + k) || ""; } catch (_) { return ""; } },
+  set(k, v) { try { v ? localStorage.setItem("ef." + k, v) : localStorage.removeItem("ef." + k); } catch (_) {} },
+};
+
+// ---- settings from the link (tests / self-hosting): #id=..&code=..&signal=ws://host:port&ice=none
+function signalFromParam(s) {
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    return { host: u.hostname, port: Number(u.port) || (u.protocol === "wss:" ? 443 : 80),
+             path: u.pathname || "/", secure: u.protocol === "wss:", key: u.searchParams.get("key") || "peerjs" };
+  } catch (_) { return null; }
+}
+const SIGNAL = signalFromParam(P.get("signal")) || EF.DEFAULT_SIGNAL;
+const ICE = P.get("ice") === "none" ? [] : EF.DEFAULT_ICE;
+const NTFY = P.get("ntfy") || EF.DEFAULT_NTFY;
+const VIA = (P.get("via") || "peerjs,ntfy,mqtt").split(",");
+const MQTT = P.get("mqtt") ? P.get("mqtt").split(",") : EF.DEFAULT_MQTT;
+const TOUCH = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
+
+$("pcid").value = EF.prettyId(P.get("id") || store.get("id"));
+$("code").value = P.get("code") || store.get("code");
+$("remember").checked = store.get("forget") !== "1";
+
+// ------------------------------------------------------------- connecting
+let sig = null, nt = null, mq = [], pc = null, dc = null, timer = null, pcName = "", viewOnly = false, live = false;
+let answered = false, expired = false, runId = 0;
+// self-healing: while a session is on, the PC is pinged every 2 s; a link that
+// stops answering, fails, or whose picture freezes is rebuilt automatically
+let healing = false, healTries = 0, healT = null, watchT = null, lastPong = 0, pingN = 0;
+let pongFrames = -1, frameMark = null, discT = null, pongSeen = false;
+let cursor = { x: -1, y: -1 }, lastTry = null;
+
+function say(text, kind) { const m = $("msg"); m.textContent = text || ""; m.className = kind || ""; }
+
+$("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
+$("bAgain").addEventListener("click", () => { if (lastTry) start(); });
+$("bBack").addEventListener("click", () => { healing = false; clearTimeout(healT); cleanup(); showConnect(); });
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  const os = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iPhone/iPad" : /Mac/.test(ua) ? "Mac"
+    : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "a browser";
+  return P.get("name") || `Browser on ${os}`;
+}
+
+async function start() {
+  clearTimeout(healT);
+  const id = EF.cleanId($("pcid").value), code = $("code").value;
+  if (id.length < 6) return say("Type the PC ID shown in edgeflow on the PC.", "err");
+  if (EF.normCode(code).length < 6) return say("Type the pairing code (6+ letters or digits).", "err");
+  if ($("remember").checked) { store.set("id", id); store.set("code", code); store.set("forget", ""); }
+  else { store.set("id", id); store.set("code", ""); store.set("forget", "1"); }
+  lastTry = { id, code };
+  cleanup(healing);                    // reconnecting: the last picture stays up
+  const run = ++runId;                 // callbacks of an older attempt do nothing
+  if (!healing) sigLog.length = 0;
+  const stale = () => run !== runId;
+  $("go").disabled = true;
+  if (!healing) say("Finding your PC…", "busy");
+  $("banner").style.display = "none";
+  const key = EF.pairingKey(code);
+
+  pc = new RTCPeerConnection({ iceServers: ICE });
+  pc.addTransceiver("video", { direction: "recvonly" });
+  dc = pc.createDataChannel("input", { ordered: true });
+  dc.onmessage = (e) => onData(e.data);
+  dc.onopen = () => { if (!live) goLive(); };
+  pc.ontrack = (e) => {
+    if (stale()) return; $("video").srcObject = e.streams[0] || new MediaStream([e.track]); };
+  pc.onconnectionstatechange = async () => {
+    const st = pc && pc.connectionState;
+    if (st === "connected") {
+      const r = await EF.route(pc);
+      if (r) route = r;
+      renderPill();
+    } else if (st === "failed" && live) {
+      heal("link failed");
+    } else if (st === "failed") {
+      fail(live ? "Connection lost" : "Couldn't reach the PC",
+        live ? "The link to the PC dropped." :
+        "Both networks block direct connections. On the PC, add a relay (Relay link on its Access from anywhere card).");
+    } else if (st === "disconnected" && live) {
+      $("pill").textContent = "Reconnecting…";
+      clearTimeout(discT);
+      discT = setTimeout(() => { if (live && pc && pc.connectionState !== "connected") heal("link lost"); }, 5000);
+    }
+  };
+  await pc.setLocalDescription(await pc.createOffer());
+  await EF.gathered(pc, 4000);
+  const offer = pc.localDescription.sdp;
+  const proof = EF.proof(key, "edgeflow-web-offer:", offer);
+  const me = EF.randomId("efv-");
+  const myTopic = EF.randomId("edgeflow-v-");
+  const payload = { ef: 1, sdp: offer, proof, name: deviceName(), w: screen.width, h: screen.height,
+                    back: { peerjs: me, topic: myTopic } };    // the PC answers on every route
+  answered = false; expired = false;
+
+  // the two sides are introduced through two free services at once; the
+  // first valid answer wins (either one can be down or slow)
+  const onAnswer = async (m, via) => {
+      if (stale()) return;
+      sigLog.push(`${via}: ${m.type} from ${m.src || "?"}`);
+      if (m.type === "EXPIRE") { expired = true; return; }
+      if (m.type !== "ANSWER" || !m.payload || m.payload.ef !== 1 || answered) return;
+      const a = m.payload;
+      if (a.error) return fail("Not connected", a.error);
+      if (!EF.same(EF.proof(key, "edgeflow-web-answer:", a.sdp + ":" + proof), a.proof)) {
+        return fail("Not connected", "That PC couldn't prove it has this pairing code.");
+      }
+      answered = true;
+      clearTimeout(timer);
+      pcName = String(a.name || "your PC");
+      viewOnly = a.mode === "view";
+      say("Connecting to " + pcName + "…", "busy");
+      await pc.setRemoteDescription({ type: "answer", sdp: a.sdp });
+      timer = setTimeout(() => { if (!live) fail("Couldn't reach the PC",
+        "The PC answered but no connection could be made. Add a relay on the PC (Relay link on its " +
+        "Internet access card)."); }, 25000);
+  };
+  let reached = 0, down = 0;
+  const lost = () => { if (stale()) return; if (++down >= VIA.length && !answered && !live)
+    fail("Can't reach the internet", "Check this device's internet connection."); };
+  if (VIA.includes("peerjs")) {
+    sig = new EF.Signal(SIGNAL, me, {
+      onopen: () => {
+        if (stale()) return;
+        sigLog.push("peerjs: open as " + me);
+        sig.send("OFFER", EF.peerId(id), payload);
+        reached++; if (!answered) say("Asking the PC…", "busy");
+      },
+      onmessage: (m) => onAnswer(m, "peerjs"),
+      onerror: (msg) => sigLog.push("peerjs error: " + msg),
+      onclose: (wasOpen) => { if (!wasOpen) lost(); },
+    });
+  }
+  if (VIA.includes("ntfy")) {
+    nt = new EF.Ntfy(NTFY, myTopic, {
+      onopen: async () => {
+        if (nt.sent) return;
+        nt.sent = true;
+        sigLog.push("ntfy: open as " + myTopic);
+        const ok = await nt.publish(EF.topic(id), { type: "OFFER", src: myTopic, payload });
+        if (stale()) return;
+        sigLog.push("ntfy: offer sent " + ok + (ok ? "" : " (" + nt.lastStatus + ")"));
+        reached++; if (!answered) say("Asking the PC…", "busy");
+      },
+      onmessage: (m) => onAnswer(m, "ntfy"),
+      onclose: (wasOpen) => { if (!wasOpen && !nt.sent) lost(); },
+    });
+  }
+  if (VIA.includes("mqtt")) {
+    let opened = false, closed = 0;
+    mq = MQTT.map((url) => {
+      const c = new EF.Mqtt(url, EF.mqttTopic(myTopic), {
+        onopen: async () => {
+          if (stale() || c.sent) return;
+          c.sent = true;
+          const ok = await c.publish(EF.mqttTopic(EF.topic(id)), { type: "OFFER", src: myTopic, payload });
+          if (stale()) return;
+          sigLog.push("mqtt " + url.split("/")[2] + ": offer sent " + ok);
+          if (!opened) { opened = true; reached++; if (!answered) say("Asking the PC…", "busy"); }
+        },
+        onmessage: (m) => onAnswer(m, "mqtt"),
+        onclose: (wasOpen) => { if (!wasOpen && !c.sent && ++closed === MQTT.length && !opened) lost(); },
+      });
+      return c;
+    });
+  }
+  timer = setTimeout(() => {
+    if (stale() || live || answered) return;
+    if (expired) fail("PC not found", "No PC with that ID is online. Is edgeflow running there with " +
+                                      "Internet access on?");
+    else fail("No answer", "No answer from that PC. Check the ID and that edgeflow is running there " +
+                           "with Internet access on. (" + routesSeen() + ")");
+  }, 15000);
+}
+
+let route = "";
+const sigLog = [];
+function goLive() {
+  live = true;
+  healing = false; healTries = 0; clearTimeout(healT);
+  lastPong = Date.now(); pongFrames = -1; frameMark = null; pongSeen = false;
+  clearInterval(watchT);
+  watchT = setInterval(watch, 2000);
+  clearTimeout(timer);
+  if (sig) { sig.close(); sig = null; }          // the introduction is done
+  if (nt) { nt.close(); nt = null; }
+  mq.forEach((c) => c.close()); mq = [];
+  $("go").disabled = false;
+  say("");
+  $("connect").style.display = "none";
+  $("session").style.display = "block";
+  renderPill();
+  showHint();
+  if (!TOUCH) { $("bMode").style.display = "none"; $("bKb").style.display = "none"; }
+}
+
+function renderPill() {
+  const bits = [pcName || "PC"];
+  if (viewOnly) bits.push("view only");
+  if (route) bits.push(route === "relay" ? "via relay" : "direct");
+  bits.push("🔒");
+  $("pill").textContent = bits.join("  ·  ");
+}
+
+/** Every 2 s while connected: ping the PC and check the link is really alive. */
+async function watch() {
+  if (!live || healing || !pc) return;
+  if (document.visibilityState !== "visible") return;     // timers sleep in the background
+  if (dc && dc.readyState === "open") { try { dc.send(JSON.stringify({ t: "ping", n: ++pingN })); } catch (_) {} }
+  const now = Date.now();
+  // (an older PC app never answers pings: only judge PCs that do)
+  if (pongSeen && now - lastPong > 10000) return heal("no reply from the PC");
+  // frozen picture: the PC keeps sending frames but none arrive here
+  if (pongFrames >= 0) {
+    let got = 0;
+    try { (await pc.getStats()).forEach((r) => {
+      if (r.type === "inbound-rtp" && (r.kind === "video" || r.mediaType === "video")) got = Math.max(got, r.framesDecoded || 0);
+    }); } catch (_) { return; }
+    if (!frameMark || got !== frameMark.got) frameMark = { got, sent: pongFrames, at: now };
+    else if (pongFrames - frameMark.sent > 15 && now - frameMark.at > 8000) return heal("picture froze");
+  }
+}
+
+/** Rebuild the connection quietly, keeping the last picture on screen. */
+function heal(why) {
+  if (healing && healT) return;
+  if (!lastTry) return;
+  healing = true;
+  sigLog.push("reconnect: " + why);
+  clearInterval(watchT); clearTimeout(discT);
+  releaseAll();
+  $("pill").textContent = healTries ? `Reconnecting… (try ${healTries + 1})` : "Reconnecting…";
+  cleanup(true);
+  const wait = healTries === 0 ? 0 : Math.min(15000, 1000 * 2 ** Math.min(healTries, 4));
+  healTries++;
+  healT = setTimeout(() => { healT = null; start(); }, wait);
+}
+
+function fail(title, text) {
+  clearTimeout(timer);
+  // while reconnecting, keep trying unless the PC refused on purpose
+  if (healing && healTries < 30 && !/pairing code|turned off|ended|prove/i.test(text)) {
+    healT = null;
+    heal(title);
+    return;
+  }
+  if (healing) { healing = false; live = true; }        // give up: show the banner over the old picture
+  $("go").disabled = false;
+  if (live) {
+    $("bTitle").textContent = title; $("bText").textContent = text; $("banner").style.display = "flex";
+    releaseAll();
+  } else {
+    say(`${title}: ${text}`, "err");
+  }
+  const keep = live;
+  cleanup(keep);
+}
+
+/** For error messages: which free introduction services this device reached. */
+function routesSeen() {
+  const log = sigLog.join(" ");
+  const ok = (re) => re.test(log) ? "ok" : "unreachable";
+  return "routes from here: peerjs " + ok(/peerjs: open/) + ", ntfy " + ok(/ntfy: offer sent true/) +
+    ", mqtt " + ok(/mqtt \S+: offer sent true/);
+}
+
+function cleanup(keepView) {
+  runId++;
+  if (!keepView || !healing) { clearInterval(watchT); clearTimeout(discT); }
+  clearTimeout(timer);
+  if (sig) { try { sig.close(); } catch (_) {} sig = null; }
+  if (nt) { try { nt.close(); } catch (_) {} nt = null; }
+  mq.forEach((c) => { try { c.close(); } catch (_) {} }); mq = [];
+  if (dc) { try { dc.close(); } catch (_) {} dc = null; }
+  if (pc) { try { pc.close(); } catch (_) {} pc = null; }
+  if (!keepView) { live = false; $("video").srcObject = null; }
+  else live = false;
+}
+
+function showConnect() {
+  $("session").style.display = "none";
+  $("banner").style.display = "none";
+  $("connect").style.display = "flex";
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+
+function onData(data) {
+  let m; try { m = JSON.parse(data); } catch (_) { return; }
+  if (m.t === "pong") { lastPong = Date.now(); pongSeen = true; if (typeof m.f === "number") pongFrames = m.f; }
+  else if (m.t === "cursor") { cursor = { x: m.x, y: m.y }; }
+  else if (m.t === "mode") { viewOnly = m.mode === "view"; renderPill(); }
+  else if (m.t === "bye") { fail("Session ended", m.why || "The PC ended the session."); }
+}
+
+// ------------------------------------------------------------- sending
+function send(obj) {
+  if (!dc || dc.readyState !== "open" || viewOnly) return;
+  try { dc.send(JSON.stringify(obj)); } catch (_) {}
+}
+const ev = (e) => send({ ev: e });
+const move = (x, y) => ev({ e: "m", x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) });
+const btn = (b, d) => ev({ e: "b", b, d: d ? 1 : 0 });
+const key = (k, d) => ev({ e: "k", k, d: d ? 1 : 0 });
+const scroll = (sx, sy) => ev({ e: "s", x: sx, y: sy });
+function click(b) { btn(b, true); btn(b, false); releaseSticky(); }
+function tapKey(k) { key(k, true); key(k, false); releaseSticky(); }
+function sendText(t) { if (t) { send({ text: t }); releaseSticky(); } }
+
+// ------------------------------------------------------- geometry / zoom
+const stage = $("stage"), video = $("video");
+let zoom = 1, tx = 0, ty = 0;
+function applyZoom() {
+  const W = innerWidth, H = innerHeight;
+  if (zoom <= 1.001) { zoom = 1; tx = 0; ty = 0; }
+  tx = Math.min(0, Math.max(W - W * zoom, tx));
+  ty = Math.min(0, Math.max(H - H * zoom, ty));
+  stage.style.transform = `translate(${tx}px, ${ty}px) scale(${zoom})`;
+  $("bFit").style.display = zoom > 1.01 ? "" : "none";
+}
+$("bFit").addEventListener("click", () => { zoom = 1; applyZoom(); });
+function content() {
+  const r = video.getBoundingClientRect();
+  const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
+  const s = Math.min(r.width / vw, r.height / vh);
+  const w = vw * s, h = vh * s;
+  return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, w, h };
+}
+function norm(x, y) {
+  const c = content();
+  return [(x - c.left) / c.w, (y - c.top) / c.h];
+}
+
+// ---------------------------------------------------------- mouse (laptops)
+const session = $("session");
+let pending = null, wheelAcc = 0, wheelAccX = 0;
+function onUi(t) { return t.closest && t.closest("#bar, #keys, #banner"); }
+session.addEventListener("mousemove", (e) => {
+  if (onUi(e.target)) return;
+  const n = norm(e.clientX, e.clientY);
+  if (!pending) requestAnimationFrame(() => { if (pending) move(pending[0], pending[1]); pending = null; });
+  pending = n;
+});
+session.addEventListener("mousedown", (e) => {
+  if (onUi(e.target) || e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
+  e.preventDefault();
+  const n = norm(e.clientX, e.clientY);
+  move(n[0], n[1]);
+  btn([1, 2, 3][e.button] || 1, true);
+});
+session.addEventListener("mouseup", (e) => {
+  if (onUi(e.target) || e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
+  btn([1, 2, 3][e.button] || 1, false);
+  releaseSticky();
+});
+session.addEventListener("contextmenu", (e) => e.preventDefault());
+session.addEventListener("wheel", (e) => {
+  if (onUi(e.target)) return;
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 3 : e.deltaMode === 2 ? 1 : 100;
+  wheelAcc += e.deltaY / unit; wheelAccX += e.deltaX / unit;
+  const sy = Math.trunc(wheelAcc), sx = Math.trunc(wheelAccX);
+  if (sy || sx) { wheelAcc -= sy; wheelAccX -= sx; scroll(sx, sy); }
+}, { passive: false });
+
+// ------------------------------------------------------------- touch
+let touchpad = store.get("touchpad") === "1";
+const S = { IDLE: 0, PENDING: 1, DRAG: 2, TRACK: 3, TWO: 4, DONE: 5 };
+let st = S.IDLE, down = null, last = null, longT = null, lastTap = null;
+let two = 0, span0 = 0, zoom0 = 1, mid0 = null, mid = null, acc = [0, 0], twoAt = 0, tx0 = 0, ty0 = 0;
+const dpr = () => Math.max(1, Math.min(innerWidth, innerHeight) / 400);
+
+function renderMode() { $("bMode").textContent = touchpad ? "🖱 Touchpad" : "👆 Touch"; }
+$("bMode").addEventListener("click", () => { touchpad = !touchpad; store.set("touchpad", touchpad ? "1" : ""); renderMode(); showHint(); });
+renderMode();
+
+function showHint() {
+  const h = $("hint");
+  h.textContent = viewOnly ? "View only: the PC doesn't allow control. Pinch to zoom." :
+    !TOUCH ? "Your mouse and keyboard now control the PC." :
+    touchpad ? "Slide = move pointer · Tap = click · Two-finger tap = right-click · Two fingers = scroll" :
+    "Tap = click · Hold = right-click · Drag = drag · Two fingers = scroll · Pinch = zoom";
+  h.style.display = "block";
+  clearTimeout(showHint.t);
+  showHint.t = setTimeout(() => { h.style.display = "none"; }, 6000);
+}
+
+const pt = (t) => ({ x: t.clientX, y: t.clientY });
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function midOf(ts) { return { x: (ts[0].clientX + ts[1].clientX) / 2, y: (ts[0].clientY + ts[1].clientY) / 2 }; }
+function spanOf(ts) { return Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY); }
+
+session.addEventListener("touchstart", (e) => {
+  if (onUi(e.target)) return;
+  e.preventDefault();
+  const ts = e.touches;
+  if (ts.length === 1 && st === S.IDLE) {
+    down = pt(ts[0]); last = down; st = S.PENDING;
+    clearTimeout(longT);
+    if (!viewOnly) longT = setTimeout(() => {
+      if (st !== S.PENDING) return;
+      st = S.DONE;
+      if (navigator.vibrate) navigator.vibrate(20);
+      if (touchpad) click(3); else { const n = norm(down.x, down.y); move(n[0], n[1]); click(3); }
+    }, 550);
+  } else if (ts.length === 2) {
+    clearTimeout(longT);
+    if (st === S.DRAG) btn(1, false);
+    st = S.TWO; two = 0; span0 = spanOf(ts); zoom0 = zoom; mid0 = midOf(ts); mid = mid0;
+    acc = [0, 0]; twoAt = Date.now(); tx0 = tx; ty0 = ty;
+  } else if (ts.length > 2) {
+    st = S.DONE;
+  }
+}, { passive: false });
+
+session.addEventListener("touchmove", (e) => {
+  if (onUi(e.target)) return;
+  e.preventDefault();
+  const ts = e.touches;
+  if (st === S.PENDING) {
+    const p = pt(ts[0]);
+    if (dist(p, down) < 10) return;
+    clearTimeout(longT);
+    if (viewOnly) { st = S.DONE; return; }
+    if (touchpad) { st = S.TRACK; last = p; }
+    else {
+      st = S.DRAG;
+      const a = norm(down.x, down.y); move(a[0], a[1]); btn(1, true);
+      const b = norm(p.x, p.y); move(b[0], b[1]); last = p;
+    }
+  } else if (st === S.DRAG) {
+    const p = pt(ts[0]); const n = norm(p.x, p.y); move(n[0], n[1]); last = p;
+  } else if (st === S.TRACK) {
+    const p = pt(ts[0]);
+    if (cursor.x < 0) { last = p; return; }
+    const c = content();
+    const speed = 1.5 * Math.min(innerWidth, innerHeight) / Math.max(c.w, 1);
+    cursor = { x: Math.min(1, Math.max(0, cursor.x + (p.x - last.x) * speed / c.w)),
+               y: Math.min(1, Math.max(0, cursor.y + (p.y - last.y) * speed / c.h)) };
+    last = p;
+    move(cursor.x, cursor.y);
+  } else if (st === S.TWO && ts.length >= 2) {
+    const span = spanOf(ts), prev = mid;
+    mid = midOf(ts);
+    if (two === 0) {
+      if (Math.abs(span - span0) > 28 * dpr()) two = 2;
+      else if (dist(mid, mid0) > 14 * dpr()) two = 1;
+    }
+    if (two === 2) {
+      const nz = Math.min(5, Math.max(1, zoom0 * span / Math.max(span0, 1)));
+      // keep the point under the fingers where it is, and follow them
+      tx = mid.x - (mid0.x - tx0) * (nz / zoom0);
+      ty = mid.y - (mid0.y - ty0) * (nz / zoom0);
+      zoom = nz;
+      applyZoom();
+    } else if (two === 1 && !viewOnly) {
+      acc[0] += mid.x - prev.x; acc[1] += mid.y - prev.y;
+      const notch = 36 * dpr();
+      let sx = 0, sy = 0;
+      while (Math.abs(acc[1]) >= notch) { const s = Math.sign(acc[1]); sy -= s; acc[1] -= s * notch; }
+      while (Math.abs(acc[0]) >= notch) { const s = Math.sign(acc[0]); sx -= s; acc[0] -= s * notch; }
+      if (sx || sy) {
+        if (!touchpad) { const n = norm(mid0.x, mid0.y); move(n[0], n[1]); }
+        scroll(sx, sy);
+      }
+    }
+  }
+}, { passive: false });
+
+session.addEventListener("touchend", (e) => {
+  if (onUi(e.target)) return;
+  e.preventDefault();
+  const ts = e.touches;
+  if (st === S.TWO && ts.length < 2) {
+    if (two === 0 && Date.now() - twoAt < 300 && !viewOnly) {
+      if (touchpad) click(3); else { const n = norm(mid0.x, mid0.y); move(n[0], n[1]); click(3); }
+    }
+    st = S.DONE;
+  }
+  if (ts.length === 0) {
+    clearTimeout(longT);
+    if (st === S.PENDING) tap();
+    else if (st === S.DRAG) {
+      const p = pt(e.changedTouches[0]); const n = norm(p.x, p.y); move(n[0], n[1]); btn(1, false);
+      releaseSticky();
+    }
+    st = S.IDLE;
+  }
+}, { passive: false });
+session.addEventListener("touchcancel", () => { clearTimeout(longT); if (st === S.DRAG) btn(1, false); st = S.IDLE; });
+
+function tap() {
+  if (viewOnly) return;
+  if (touchpad) { click(1); return; }
+  let n = norm(down.x, down.y);
+  const now = Date.now(), c = content();
+  if (lastTap && now - lastTap.t < 400 && Math.abs(lastTap.n[0] - n[0]) * c.w < 24 &&
+      Math.abs(lastTap.n[1] - n[1]) * c.h < 24) n = lastTap.n;     // a real double-click
+  move(n[0], n[1]);
+  click(1);
+  lastTap = { t: now, n };
+}
+
+// ---------------------------------------------------------------- keyboard
+const held = new Set();
+document.addEventListener("keydown", (e) => {
+  if (!live || e.isComposing) return;
+  const k = EF.KEYS[e.code];
+  if (!k) return;
+  e.preventDefault();
+  if (e.repeat) return;              // the PC repeats a held key by itself
+  held.add(k); key(k, true);
+});
+document.addEventListener("keyup", (e) => {
+  if (!live) return;
+  const k = EF.KEYS[e.code];
+  if (!k) return;
+  e.preventDefault();
+  held.delete(k); key(k, false);
+  if (!/CTRL|ALT|SHIFT|META/.test(k)) releaseSticky();
+});
+addEventListener("blur", releaseAll);
+function releaseAll() { for (const k of held) key(k, false); held.clear(); releaseSticky(); }
+
+// on-screen keyboard (phones/tablets): a hidden text box, diffed after each change
+const ta = $("ta"), SENT = "  ";
+let prevVal = SENT, composing = false;
+function resetTa() { ta.value = SENT; prevVal = SENT; try { ta.setSelectionRange(SENT.length, SENT.length); } catch (_) {} }
+resetTa();
+ta.addEventListener("compositionstart", () => { composing = true; });
+ta.addEventListener("compositionend", () => { composing = false; diffTa(); });
+ta.addEventListener("input", diffTa);
+function diffTa() {
+  const now = ta.value;
+  let i = 0;
+  while (i < prevVal.length && i < now.length && prevVal[i] === now[i]) i++;
+  for (let n = prevVal.length - i; n > 0; n--) tapKey("KEY_BACKSPACE");
+  const add = now.slice(i);
+  if (add) sendText(add);
+  prevVal = now;
+  if (!composing && (!now.startsWith(SENT) || now.length > 40)) resetTa();
+}
+let kbOn = false;
+$("bKb").addEventListener("click", () => {
+  kbOn = !kbOn;
+  $("keys").classList.toggle("show", kbOn);
+  $("bKb").textContent = kbOn ? "⌨ Hide keys" : "⌨ Keyboard";
+  if (kbOn) { resetTa(); ta.focus(); } else { ta.blur(); releaseSticky(); }
+});
+
+// special keys and sticky modifiers
+const sticky = new Map();
+function releaseSticky() {
+  if (!sticky.size) return;
+  for (const [k, b] of sticky) { key(k, false); b.classList.remove("on"); }
+  sticky.clear();
+}
+for (const [label, k] of [["Ctrl", "KEY_LEFTCTRL"], ["Alt", "KEY_LEFTALT"], ["Win", "KEY_LEFTMETA"],
+                          ["Shift", "KEY_LEFTSHIFT"]]) {
+  const b = document.createElement("button");
+  b.className = "chip"; b.textContent = label;
+  b.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (sticky.has(k)) { sticky.delete(k); key(k, false); b.classList.remove("on"); }
+    else { sticky.set(k, b); key(k, true); b.classList.add("on"); }
+    if (kbOn) ta.focus();
+  });
+  $("keys").appendChild(b);
+}
+for (const [label, k] of [["Esc", "KEY_ESC"], ["Tab", "KEY_TAB"], ["←", "KEY_LEFT"], ["↑", "KEY_UP"],
+                          ["↓", "KEY_DOWN"], ["→", "KEY_RIGHT"], ["Del", "KEY_DELETE"], ["Home", "KEY_HOME"],
+                          ["End", "KEY_END"], ["PgUp", "KEY_PAGEUP"], ["PgDn", "KEY_PAGEDOWN"], ["F5", "KEY_F5"],
+                          ["PrtSc", "KEY_SYSRQ"]]) {
+  const b = document.createElement("button");
+  b.className = "chip"; b.textContent = label;
+  b.addEventListener("click", (e) => { e.preventDefault(); tapKey(k); if (kbOn) ta.focus(); });
+  $("keys").appendChild(b);
+}
+
+// ---------------------------------------------------------------- toolbar
+$("bClose").addEventListener("click", () => {
+  healing = false; clearTimeout(healT); releaseAll(); cleanup(); showConnect(); });
+// back from the background (screen off, other app): the link may have died meanwhile
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && live) lastPong = Math.min(lastPong, Date.now() - 6000);
+});
+$("bFull").addEventListener("click", () => {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else (document.documentElement.requestFullscreen ? document.documentElement.requestFullscreen() : Promise.reject())
+    .catch(() => {});
+});
+addEventListener("resize", applyZoom);
+if (!document.documentElement.requestFullscreen) $("bFull").style.display = "none";
+
+// leaving the page ends the session at once (the PC frees its slot)
+addEventListener("pagehide", () => { releaseAll(); cleanup(); });
+
+// tests and app links can connect straight away
+if (P.get("auto") === "1" && EF.cleanId($("pcid").value) && $("code").value) start();
+window.__ef = { get pc() { return pc; }, get healing() { return healing; }, sigLog, get live() { return live; }, get route() { return route; }, get viewOnly() { return viewOnly; },
+                move, btn, key, scroll, sendText, tapKey };
+</script>
+</body>
+</html>

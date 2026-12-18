@@ -53,21 +53,33 @@ class PeerInfo:
     h: int
     # Which edge of the host screen this device wants to sit on ("" = any).
     edge: str = ""
+    # "" = a device on a screen edge; "screen" = a remote-screen viewer
+    role: str = ""
+    # what this side supports, e.g. ["screen"] (sent by hosts in WELCOME)
+    caps: tuple = ()
 
     def to_dict(self) -> dict:
         d = {"id": self.id, "name": self.name, "platform": self.platform,
              "w": self.w, "h": self.h}
         if self.edge:
             d["edge"] = self.edge
+        if self.role:
+            d["role"] = self.role
+        if self.caps:
+            d["caps"] = list(self.caps)
         return d
 
     @staticmethod
     def from_dict(d: dict) -> "PeerInfo":
         edge = str(d.get("edge", "")).lower()
+        role = str(d.get("role", "")).lower()
+        caps = d.get("caps") or ()
         return PeerInfo(str(d.get("id", "")), str(d.get("name", "peer")),
                         str(d.get("platform", "unknown")),
                         int(d.get("w", 0)), int(d.get("h", 0)),
-                        edge if edge in ("left", "right", "top", "bottom") else "")
+                        edge if edge in ("left", "right", "top", "bottom") else "",
+                        role if role in ("screen",) else "",
+                        tuple(str(c) for c in caps) if isinstance(caps, (list, tuple)) else ())
 
 
 class Connection:
@@ -87,6 +99,7 @@ class Connection:
         # waiting, so a long upload can't starve input events or vice versa.
         self._io = threading.Lock()
         self._closed = threading.Event()
+        self._why = ""                      # reason given to close()
         self.on_msg: OnMsg | None = None
         self.on_close: OnClose | None = None
         self._thread: threading.Thread | None = None
@@ -102,9 +115,15 @@ class Connection:
         reason = "closed"
         try:
             self.sock.setblocking(False)
+            # frames that came in the same packet as the handshake reply are
+            # already buffered in the reader: handle them before waiting
+            backlog = self.reader.pending() > 0
             while not self._closed.is_set():
                 pending = getattr(self.sock, "pending", lambda: 0)
-                if not pending():
+                if backlog:
+                    backlog = False
+                    msgs = self.reader.feed(b"")    # what's already buffered
+                elif not pending():
                     try:
                         ready, _, _ = select.select([self.sock], [], [], 0.5)
                     except (OSError, ValueError):
@@ -112,19 +131,24 @@ class Connection:
                         break
                     if not ready:
                         continue
-                try:
-                    with self._io:
-                        chunk = self.sock.recv(65536)
-                except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError,
-                        InterruptedError):
-                    continue
-                except OSError as exc:
-                    reason = f"socket error: {exc}"
-                    break
-                if not chunk:
-                    reason = "peer closed"
-                    break
-                for msg in self.reader.feed(chunk):
+                    msgs = None
+                else:
+                    msgs = None
+                if msgs is None:
+                    try:
+                        with self._io:
+                            chunk = self.sock.recv(65536)
+                    except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError,
+                            InterruptedError):
+                        continue
+                    except OSError as exc:
+                        reason = f"socket error: {exc}"
+                        break
+                    if not chunk:
+                        reason = "peer closed"
+                        break
+                    msgs = self.reader.feed(chunk)
+                for msg in msgs:
                     if msg.type == P.PING:
                         self.send(P.PONG)
                         continue
@@ -142,6 +166,8 @@ class Connection:
                 if self._closed.is_set():
                     break
         finally:
+            if self._why:
+                reason = self._why     # we closed it ourselves, on purpose
             self.close()
             if self.on_close:
                 self.on_close(self, reason)
@@ -196,6 +222,7 @@ class Connection:
     def close(self, why: str = "closed") -> None:
         if self._closed.is_set():
             return
+        self._why = why if why != "closed" else ""
         self._closed.set()
         try:
             # best effort, and never wait long for a sender that is mid-upload

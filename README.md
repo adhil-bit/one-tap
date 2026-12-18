@@ -114,6 +114,79 @@ up-then-down refresh.
 * Turn on *Send notifications to PC* to see phone notifications as toasts on
   the PC, copy verification codes and reply.
 
+### Remote screen (see and control the PC from the tablet, like AnyDesk)
+
+On the phone or tablet tap **Open PC screen**. The PC's screen appears on the
+device and you control it with touch:
+
+| Touch mode (default)        | Touchpad mode                    |
+|-----------------------------|----------------------------------|
+| Tap = click                 | Slide = move the pointer         |
+| Hold = right-click          | Tap = click                      |
+| Drag = drag (select, move)  | Two-finger tap = right-click     |
+| Two fingers = scroll        | Two fingers = scroll             |
+| Pinch = zoom, *Fit screen* resets | |
+
+*Keyboard* opens the on-screen keyboard plus Ctrl / Alt / Win / Shift
+(tap once, then the next key: Ctrl, then C = copy), Esc, Tab, arrows, Del,
+Home/End, PgUp/PgDn, F5 and PrtSc. A tablet's physical keyboard works too,
+shortcuts included.
+
+On the PC a red bar shows who is viewing, with **Stop**. *Settings → Remote
+screen* chooses **Allow control**, **View only** or **Off**
+(`edgeflow host --screen view|off` on the command line). It uses the same
+port and pairing code as everything else, and needs the Xorg desktop on Ubuntu
+and Screen Recording permission on macOS (asked the first time).
+
+### From anywhere (over the internet, free)
+
+Turn on **Access this PC from anywhere** on the *Share this PC* tab
+(`edgeflow host --internet` on the command line). The PC gets an ID like
+**482 913 117**. Then on any phone, tablet or laptop:
+
+* open **https://adhil-bit.github.io/one-tap/** in the browser, or tap
+  **From anywhere** in the Android app,
+* type the ID and the pairing code.
+
+The same touch / touchpad / keyboard controls work; on a laptop the mouse and
+keyboard simply control the PC. The PC shows the red "is controlling this
+screen" bar with **Stop**, and Settings → Remote screen (control / view / off)
+applies too.
+
+How, without paying for a server:
+
+| Part | What | Cost |
+|------|------|------|
+| Introduction | the free public PeerJS server swaps a few kB of connection details | free |
+| Screen and input | WebRTC directly between the two devices, always encrypted | free |
+| Finding the way | public STUN (Google, Cloudflare) | free |
+| Relay, only when both networks block direct links (often mobile data) | *Relay (mobile data)* link on the card: paste free TURN details from metered.ca (Open Relay, 20 GB/month) | free |
+| Viewer page | GitHub Pages (one-time: repo Settings → Pages → Source: GitHub Actions) | free |
+
+On the PC this needs **Google Chrome, Microsoft Edge or Chromium**: a small
+edgeflow window of that browser captures the screen (Windows always has
+Edge). Keep it open; closing it turns internet access off, and the browser's
+own "sharing your screen" bar shows it's on. The pairing code never travels:
+both sides prove they know it (HMAC), so a wrong code or a fake PC is refused,
+and five wrong codes lock the PC for a minute. *New ID* makes a fresh one.
+On macOS allow Screen Recording for the browser the first time.
+
+#### The other way: control the tablet or phone from the laptop
+
+In the Android app turn on **Use this device from anywhere** (Accessibility
+for edgeflow must be on; Android asks once to allow screen sharing, tap
+**Start now**). The card shows the device's ID and code. On the laptop open
+edgeflow → *Use another PC* → **Open remote viewer** (or the GitHub Pages
+link in any browser) and type them. The laptop's mouse moves the device's
+pointer, clicks tap, the wheel scrolls and typing goes into the focused
+field. A notification on the device shows who is connected, with **Stop**.
+
+Inside the app this runs the same `host.html` page as the PC, in a tiny
+hidden WebView: Android's screen capture serves JPEG frames to it over
+127.0.0.1 only (`LocalBridge`, token-protected), and it sends them on with
+WebRTC. Android needs the screen-sharing permission again every time it's
+turned on - that is Android's rule, not edgeflow's.
+
 Discovery uses UDP port 47820, the link TCP 47821 (audio UDP 47822). The
 Windows installer opens the firewall; on Ubuntu with ufw active:
 `sudo ufw allow 47820:47822/udp && sudo ufw allow 47821/tcp`.
@@ -282,7 +355,12 @@ The two rules that make it feel native:
   falls back to pointer polling (sharing works, keys do not).
 - **Android typing:** gestures cannot type into most apps; text arrives through
   the clipboard channel until an IME bridge is added.
-- **Same network only by default** — no relay server, on purpose.
+- **Internet access** relies on free public services (PeerJS, STUN, optional
+  Open Relay TURN); if one changes its free plan, set `signal_url` / the relay
+  in `~/.config/edgeflow/config.json` to your own.
+- **Remote screen** streams JPEG frames (about 15 per second, fewer on a busy
+  Wi-Fi), the main monitor only, and like the phone link it is not encrypted on
+  the Wi-Fi (the internet route is always encrypted). Typing uses a US key layout; other characters are pasted.
 
 ## Security notes
 
