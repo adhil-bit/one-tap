@@ -942,12 +942,12 @@ class MainActivity : Activity() {
             if (i > 0) card.addView(ui.divider())
             val r = ui.hbox().apply { setPadding(ui.dp(14), ui.dp(11), ui.dp(14), ui.dp(11)) }
             val kcol = FrameLayout(this)
-            kcol.addView(ui.text(pair.value.first, 12f, p.text, true).apply {
+            kcol.addView(ui.text(pair.first, 12f, p.text, true).apply {
                 setPadding(ui.dp(7), ui.dp(4), ui.dp(7), ui.dp(4))
                 background = ui.rounded(p.off, 6)
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             r.addView(kcol, LinearLayout.LayoutParams(ui.dp(140), ViewGroup.LayoutParams.WRAP_CONTENT))
-            r.addView(ui.text(pair.value.second, 14f, p.text), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight = 1f))
+            r.addView(ui.text(pair.second, 14f, p.text), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight = 1f))
             card.addView(r)
         }
         pg.addView(card)
