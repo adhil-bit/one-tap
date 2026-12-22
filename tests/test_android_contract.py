@@ -77,7 +77,8 @@ class TestAndroidContract(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(ROOT, "edgeflow", "web", "index.html")))
         ia = kotlin("InternetActivity.kt")
         self.assertIn("file:///android_asset/index.html", ia)
-        self.assertIn("InternetActivity.open(this)", kotlin("MainActivity.kt"))
+        self.assertIn("InternetActivity.open(this, id,", kotlin("MainActivity.kt"))
+        self.assertIn('"&id=" + Uri.encode(id) + "&auto=1"', ia)
         with open(os.path.join(ROOT, "android", "app", "src", "main",
                                "AndroidManifest.xml"), encoding="utf-8") as fh:
             self.assertIn('android:name=".InternetActivity"', fh.read())
@@ -92,6 +93,17 @@ class TestAndroidContract(unittest.TestCase):
         names |= {f"KEY_F{i}" for i in range(1, 13)}
         self.assertEqual(sorted(n for n in names if n not in E.KNOWN_KEYS), [])
 
+
+    def test_app_keeps_the_two_flows_apart(self):
+        """Mouse & keyboard and Remote screen are separate tabs, each with its
+        own colour; the welcome page explains both."""
+        main = kotlin("MainActivity.kt")
+        for t in ('Triple("mouse", "Mouse & keyboard"', 'Triple("remote", "Remote screen"',
+                  'Triple("settings", "Settings"', '"edgeflow does two things"',
+                  '"Control a device"', '"Let others in"', '"Keyboard shortcuts"'):
+            self.assertIn(t, main)
+        ui = kotlin("Ui.kt")
+        self.assertIn("val remote =", ui)
 
     def test_tablet_host_bridge_matches_the_page(self):
         """The Kotlin LocalBridge must serve what web/host.html asks for in

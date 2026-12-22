@@ -65,26 +65,39 @@ OS. Linux uses libX11 + libXtst, which every desktop already has.
 
 ## Use
 
+edgeflow does two separate things, and both apps keep them apart:
+
+* **Mouse & keyboard** (blue): this PC's mouse and keyboard move onto your
+  phones, tablets and other PCs on the same Wi-Fi, with clipboard, files and
+  sound. Like OneMouse.
+* **Remote screen** (purple): see and control another device's screen from
+  anywhere by ID + code, or let someone see and control this one. Like AnyDesk.
+
 ### The app (Windows and Ubuntu)
 
 Open **edgeflow** from the Start menu (Windows) or the app menu (Ubuntu). The
-window starts sharing straight away and shows two things to type into the
-edgeflow app on your phone or tablet: this PC's **address** and the **pairing
-code**. Connected devices appear in the list with the screen edge to push the
-mouse through. To have this PC driven by another one instead, use the *Use
-another PC's mouse* tab.
+side menu has **Mouse & keyboard**, **Remote screen** and **Settings**. The
+window starts sharing straight away; *Mouse & keyboard* shows this PC's
+**address** and **pairing code** for the phone app. Connected devices appear
+in the list with the screen edge to push the mouse through. To have this PC
+driven by another PC instead, use *Use another PC's mouse and keyboard here*
+further down.
 
 Phones and tablets connect to a normal host - no `--no-tls` needed.
 
 ### On the phone or tablet
 
-1. Turn on **Accessibility -> edgeflow** (the app's *Finish setting up* card
-   walks through it, plus background running and notifications).
-2. Your PC appears under **PCs on this Wi-Fi** - tap it and type the code, or
-   tap **Scan QR code** and point at the PC window. The phone's own camera
-   also opens edgeflow from that QR code.
-3. Tap the side of the PC screen the device sits on. Push the mouse off that
-   edge.
+The app has three tabs: **Mouse & keyboard**, **Remote screen** and
+**Settings**. The first start explains the two and then asks for the
+permissions one at a time.
+
+1. Turn on **Accessibility -> edgeflow** (the setup page, or *Settings ->
+   Permissions*, walks through it, plus background running and notifications).
+2. In **Mouse & keyboard** your PC appears under **PCs on this Wi-Fi** - tap
+   it and type the code, or tap **Scan QR code** and point at the PC window.
+   The phone's own camera also opens edgeflow from that QR code.
+3. Pick the side of the PC screen the device sits on (*Change* next to the
+   position, or *Settings -> Phone position*). Push the mouse off that edge.
 
 edgeflow keeps running in the background with a notification (*Return cursor*,
 *Disconnect*) and reconnects by itself.
@@ -111,13 +124,15 @@ up-then-down refresh.
   They land in the phone's Downloads/edgeflow.
 * Phone -> PC: *Send files* in the app, **Share -> edgeflow** anywhere, or
   select text -> ⋮ -> **edgeflow to PC** (goes to the PC clipboard).
-* Turn on *Send notifications to PC* to see phone notifications as toasts on
+* Turn on *Notifications* (Mouse & keyboard tab, or *Settings*) to see phone notifications as toasts on
   the PC, copy verification codes and reply.
 
 ### Remote screen (see and control the PC from the tablet, like AnyDesk)
 
-On the phone or tablet tap **Open PC screen**. The PC's screen appears on the
-device and you control it with touch:
+On the same Wi-Fi, once connected in *Mouse & keyboard*: **Remote screen ->
+Your PC on this Wi-Fi**. From anywhere: **Remote screen -> Control a device**
+with the PC's ID and code. The PC's screen appears on the device and you
+control it with touch:
 
 | Touch mode (default)        | Touchpad mode                    |
 |-----------------------------|----------------------------------|
@@ -132,26 +147,25 @@ device and you control it with touch:
 Home/End, PgUp/PgDn, F5 and PrtSc. A tablet's physical keyboard works too,
 shortcuts included.
 
-On the PC a red bar shows who is viewing, with **Stop**. *Settings → Remote
-screen* chooses **Allow control**, **View only** or **Off**
+On the PC a red bar shows who is viewing, with **Stop**. *Remote screen →
+People who connect can* chooses **See and control**, **Only see** or **Nobody**
 (`edgeflow host --screen view|off` on the command line). It uses the same
 port and pairing code as everything else, and needs the Xorg desktop on Ubuntu
 and Screen Recording permission on macOS (asked the first time).
 
 ### From anywhere (over the internet, free)
 
-Turn on **Access this PC from anywhere** on the *Share this PC* tab
+Turn on **Let others control this PC** in the *Remote screen* section
 (`edgeflow host --internet` on the command line). The PC gets an ID like
 **482 913 117**. Then on any phone, tablet or laptop:
 
-* open **https://adhil-bit.github.io/one-tap/** in the browser, or tap
-  **From anywhere** in the Android app,
+* open **https://adhil-bit.github.io/one-tap/** in the browser, or use the
+  Android app's **Remote screen** tab → **Control a device**,
 * type the ID and the pairing code.
 
 The same touch / touchpad / keyboard controls work; on a laptop the mouse and
 keyboard simply control the PC. The PC shows the red "is controlling this
-screen" bar with **Stop**, and Settings → Remote screen (control / view / off)
-applies too.
+screen" bar with **Stop**, and the see / only-see / nobody choice applies too.
 
 How, without paying for a server:
 
@@ -160,7 +174,7 @@ How, without paying for a server:
 | Introduction | the free public PeerJS server swaps a few kB of connection details | free |
 | Screen and input | WebRTC directly between the two devices, always encrypted | free |
 | Finding the way | public STUN (Google, Cloudflare) | free |
-| Relay, only when both networks block direct links (often mobile data) | *Relay (mobile data)* link on the card: paste free TURN details from metered.ca (Open Relay, 20 GB/month) | free |
+| Relay, only when both networks block direct links (often mobile data) | *Settings → Connection help → Relay for mobile data*: paste free TURN details from metered.ca (Open Relay, 20 GB/month) | free |
 | Viewer page | GitHub Pages (one-time: repo Settings → Pages → Source: GitHub Actions) | free |
 
 On the PC this needs **Google Chrome, Microsoft Edge or Chromium**: a small
@@ -173,11 +187,11 @@ On macOS allow Screen Recording for the browser the first time.
 
 #### The other way: control the tablet or phone from the laptop
 
-In the Android app turn on **Use this device from anywhere** (Accessibility
-for edgeflow must be on; Android asks once to allow screen sharing, tap
-**Start now**). The card shows the device's ID and code. On the laptop open
-edgeflow → *Use another PC* → **Open remote viewer** (or the GitHub Pages
-link in any browser) and type them. The laptop's mouse moves the device's
+In the Android app open **Remote screen → Let others in** and turn on **Allow
+remote access** (Accessibility for edgeflow must be on; Android asks each time
+to allow screen sharing, tap **Start now**). It shows the device's ID and
+code. On the laptop open edgeflow → *Remote screen* → **Control another
+device** (or the GitHub Pages link in any browser) and type them. The laptop's mouse moves the device's
 pointer, clicks tap, the wheel scrolls and typing goes into the focused
 field. A notification on the device shows who is connected, with **Stop**.
 

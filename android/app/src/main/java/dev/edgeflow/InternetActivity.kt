@@ -26,6 +26,12 @@ class InternetActivity : Activity() {
         fun open(ctx: Context) {
             ctx.startActivity(Intent(ctx, InternetActivity::class.java))
         }
+
+        /** Straight into a session with a device the person typed in the app. */
+        fun open(ctx: Context, id: String, code: String) {
+            ctx.startActivity(Intent(ctx, InternetActivity::class.java)
+                .putExtra("id", id).putExtra("code", code))
+        }
     }
 
     private lateinit var web: WebView
@@ -54,8 +60,10 @@ class InternetActivity : Activity() {
         val prefs = getSharedPreferences(LinkService.PREFS, MODE_PRIVATE)
         val name = prefs.getString("name", null) ?: (Build.MODEL ?: "Android")
         // the pairing code is the same one the app uses on the Wi-Fi
-        val code = prefs.getString("code", "") ?: ""
-        val hash = "name=" + Uri.encode(name) + (if (code.isNotEmpty()) "&code=" + Uri.encode(code) else "")
+        val id = intent.getStringExtra("id") ?: ""
+        val code = intent.getStringExtra("code") ?: (prefs.getString("code", "") ?: "")
+        var hash = "name=" + Uri.encode(name) + (if (code.isNotEmpty()) "&code=" + Uri.encode(code) else "")
+        if (id.isNotEmpty()) hash += "&id=" + Uri.encode(id) + "&auto=1"
         web.loadUrl("file:///android_asset/index.html#$hash")
         setContentView(web)
     }

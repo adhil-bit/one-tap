@@ -9,6 +9,7 @@ Uses tkinter only, which ships with Python and is bundled by PyInstaller.
 from __future__ import annotations
 
 import errno
+import sys
 import queue
 import socket
 import threading
@@ -307,6 +308,12 @@ GOOD = "#16A34A"
 GOOD_SOFT = "#E7F6EC"
 OFF_SOFT = "#EEF0F4"
 DANGER = "#DC2626"
+# the second flow, "Remote screen", has its own colour so it never looks like
+# the mouse & keyboard one
+REMOTE = "#7C3AED"
+REMOTE_HOVER = "#6D28D9"
+REMOTE_SOFT = "#F1EBFE"
+REMOTE_TEXT = "#5B21B6"
 
 
 def _pick_family(root) -> str:
@@ -345,8 +352,8 @@ def run() -> int:
         root = tk.Tk()
     root.title("edgeflow")
     root.configure(background=BG)
-    root.minsize(560, 460)
-    root.geometry("940x680")
+    root.minsize(640, 480)
+    root.geometry("1040x700")
 
     fam = _pick_family(root)
     F = {
@@ -407,6 +414,11 @@ def run() -> int:
                 return ("#FBE9E9" if self.hover else "#FDF1F1"), DANGER, "#F6CFCF"
             if self.kind == "soft":
                 return ("#DCE6FD" if self.hover else ACCENT_SOFT), ACCENT, ACCENT_SOFT
+            if self.kind == "remote":
+                c = REMOTE_HOVER if self.hover else REMOTE
+                return c, "white", c
+            if self.kind == "remotesoft":
+                return ("#E6DCFD" if self.hover else REMOTE_SOFT), REMOTE_TEXT, REMOTE_SOFT
             return ("#F1F3F8" if self.hover else CARD), TEXT, LINE
 
         def _draw(self):
@@ -481,7 +493,7 @@ def run() -> int:
     title_box = tk.Frame(header, background=CARD)
     title_box.pack(side="left", padx=(12, 0))
     label(title_box, "edgeflow", "title").pack(anchor="w")
-    title_sub = label(title_box, "One mouse and keyboard for all your screens", "small",
+    title_sub = label(title_box, "Mouse & keyboard sharing and remote screen", "small",
                       MUTED)
     title_sub.pack(anchor="w")
 
@@ -504,43 +516,91 @@ def run() -> int:
         status.create_text(27, m, text=text, anchor="w", font=F["small"],
                            fill=GOOD if on else MUTED)
 
-    # ---- mode switch -------------------------------------------------------------
-    body = tk.Frame(root, background=BG, padx=22, pady=16)
-    body.pack(fill="both", expand=True)
+    # ---- side menu: the two flows + settings ---------------------------------------
+    # edgeflow does two separate things and the window keeps them apart:
+    # Mouse & keyboard (blue) and Remote screen (purple).
+    outer = tk.Frame(root, background=BG)
+    outer.pack(fill="both", expand=True)
+    side = tk.Frame(outer, background=CARD, padx=12, pady=16, width=236)
+    side.pack(side="left", fill="y")
+    side.pack_propagate(False)
+    tk.Frame(outer, background=LINE, width=1).pack(side="left", fill="y")
+    body = tk.Frame(outer, background=BG, padx=22, pady=16)
+    body.pack(side="left", fill="both", expand=True)
 
-    mode = {"view": "share"}
-    SEGMENTS = (("share", "Share this PC"), ("join", "Use another PC"),
-                ("settings", "Settings"))
-    SEGW = max(tw("btn", t) for _k, t in SEGMENTS) + 40
-    SEGH = lh("btn") + 22
-    seg = tk.Canvas(body, width=SEGW * 3 + 8, height=SEGH, background=BG,
-                    highlightthickness=0)
-    seg.pack(anchor="w")
+    mode = {"view": cfg.get("last_view") if cfg.get("last_view") in
+            ("mouse", "remote", "settings") else "mouse"}
+    SECTIONS = (("mouse", "Mouse & keyboard", ACCENT, ACCENT_SOFT),
+                ("remote", "Remote screen", REMOTE, REMOTE_SOFT),
+                ("settings", "Settings", TEXT, OFF_SOFT))
+    side_items: dict = {}
 
-    def draw_seg() -> None:
-        seg.delete("all")
-        W = SEGW * 3 + 8
-        _round_rect(seg, 1, 1, W - 1, SEGH - 1, SEGH // 2, fill="#E6E9F1",
-                    outline="#E6E9F1")
-        for i, (key, text) in enumerate(SEGMENTS):
-            x1 = 4 + i * SEGW
-            if mode["view"] == key:
-                _round_rect(seg, x1, 4, x1 + SEGW - 2, SEGH - 4, (SEGH - 8) // 2,
-                            fill=CARD, outline=LINE)
-            seg.create_text(x1 + SEGW / 2, SEGH / 2, text=text, font=F["btn"],
-                            fill=TEXT if mode["view"] == key else MUTED)
+    def draw_icon(cv, kind: str, color: str, bg: str) -> None:
+        cv.delete("all")
+        cv.configure(background=bg)
+        w = 2
+        if kind == "mouse":
+            _round_rect(cv, 6, 3, 18, 21, 6, fill="", outline=color, width=w)
+            cv.create_line(12, 7, 12, 11, fill=color, width=w)
+        elif kind == "remote":
+            _round_rect(cv, 2, 5, 15, 15, 2, fill="", outline=color, width=w)
+            _round_rect(cv, 17, 8, 22, 20, 1, fill="", outline=color, width=w)
+            cv.create_line(6, 19, 12, 19, fill=color, width=w)
+        else:
+            cv.create_oval(8, 8, 16, 16, outline=color, width=w)
+            for x1, y1, x2, y2 in ((12, 2, 12, 6), (12, 18, 12, 22), (2, 12, 6, 12),
+                                   (18, 12, 22, 12), (5, 5, 7.5, 7.5), (16.5, 16.5, 19, 19),
+                                   (5, 19, 7.5, 16.5), (16.5, 7.5, 19, 5)):
+                cv.create_line(x1, y1, x2, y2, fill=color, width=w)
 
-    def on_seg(e) -> None:
-        mode["view"] = SEGMENTS[min(2, max(0, int((e.x - 4) // SEGW)))][0]
-        draw_seg()
+    def draw_side() -> None:
+        for key, (row, cv, lab, color, soft) in side_items.items():
+            on = mode["view"] == key
+            bg = soft if on else CARD
+            row.configure(background=bg)
+            lab.configure(background=bg, foreground=color if on else "#3A4150",
+                          font=F["btn"] if on else F["body"])
+            draw_icon(cv, key, color if on else MUTED, bg)
+
+    def pick_view(key: str) -> None:
+        mode["view"] = key
+        cfg["last_view"] = key
+        config.save(cfg)
+        draw_side()
         show_view()
+        scroller.yview_moveto(0)
 
-    seg.bind("<Button-1>", on_seg)
-    seg.configure(cursor="hand2")
+    for key, text, color, soft in SECTIONS:
+        row = tk.Frame(side, background=CARD, padx=12, pady=10, cursor="hand2")
+        row.pack(fill="x", pady=2)
+        cv = tk.Canvas(row, width=24, height=24, background=CARD, highlightthickness=0)
+        cv.pack(side="left")
+        lab = label(row, text, "body", bg=CARD)
+        lab.pack(side="left", padx=(10, 0))
+        for w in (row, cv, lab):
+            w.bind("<Button-1>", lambda e, k=key: pick_view(k))
+        side_items[key] = (row, cv, lab, color, soft)
+    label(side, "Ctrl + Alt + Backspace brings the mouse back", "small", MUTED,
+          wraplength=190).pack(side="bottom", anchor="w", padx=12)
+
+    def section_head(parent, key: str, title: str, sub: str) -> None:
+        _k, _t, color, soft = next(x for x in SECTIONS if x[0] == key)
+        h = tk.Frame(parent, background=BG)
+        h.pack(fill="x", pady=(0, 14))
+        box = tk.Canvas(h, width=44, height=44, background=BG, highlightthickness=0)
+        _round_rect(box, 0, 0, 44, 44, 12, fill=soft, outline=soft)
+        ic = tk.Canvas(box, width=24, height=24, background=soft, highlightthickness=0)
+        draw_icon(ic, key, color, soft)
+        box.create_window(22, 22, window=ic)
+        box.pack(side="left")
+        tx = tk.Frame(h, background=BG)
+        tx.pack(side="left", padx=(12, 0), fill="x", expand=True)
+        label(tx, title, "title", bg=BG).pack(anchor="w")
+        autowrap(label(tx, sub, "small", MUTED, bg=BG), 10).pack(anchor="w", fill="x")
 
     # Views scroll when the window is short, and stack into one column when narrow.
     scroll_box = tk.Frame(body, background=BG)
-    scroll_box.pack(fill="both", expand=True, pady=(14, 0))
+    scroll_box.pack(fill="both", expand=True)
     scroller = tk.Canvas(scroll_box, background=BG, highlightthickness=0)
     vbar = tk.Scrollbar(scroll_box, orient="vertical", command=scroller.yview, width=10,
                         relief="flat", borderwidth=0, troughcolor=BG, background=LINE,
@@ -562,7 +622,7 @@ def run() -> int:
         elif vbar.winfo_ismapped():
             vbar.pack_forget()
             scroller.yview_moveto(0)
-        narrow = cw < 780
+        narrow = cw < 700
         if narrow != layout_state["narrow"]:
             layout_state["narrow"] = narrow
             relayout(narrow)
@@ -581,7 +641,12 @@ def run() -> int:
     root.bind_all("<Button-5>", on_wheel, add="+")
 
     # =============================================================== share view
-    share = tk.Frame(views, background=BG)
+    mouse_view = tk.Frame(views, background=BG)
+    section_head(mouse_view, "mouse", "Mouse & keyboard",
+                 "Use this PC's mouse and keyboard on your phones, tablets and other PCs "
+                 "· same Wi-Fi. Clipboard, files and sound come along.")
+    share = tk.Frame(mouse_view, background=BG)
+    share.pack(fill="both", expand=True)
     share.columnconfigure(0, weight=5, uniform="c")
     share.columnconfigure(1, weight=4, uniform="c")
     share.rowconfigure(0, weight=1)
@@ -666,9 +731,10 @@ def run() -> int:
 
     c_out, conn = card(share)
     c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-    label(conn, "Connect a phone or tablet", "h2").pack(anchor="w")
-    autowrap(label(conn, "Open edgeflow on the device. Tap this PC in its list, or scan "
-                         "the code, or type the address and code below.", "small", MUTED)
+    label(conn, "Add a phone or tablet", "h2").pack(anchor="w")
+    autowrap(label(conn, "On the phone: edgeflow → Mouse & keyboard. This PC shows up "
+                         "there; tap it, scan the code, or type the address and code.",
+                   "small", MUTED)
              ).pack(anchor="w", fill="x", pady=(4, 12))
 
     conn_row = tk.Frame(conn, background=CARD)
@@ -884,8 +950,7 @@ def run() -> int:
     send_btn.pack(side="right")
 
     # =============================================================== join view
-    join = tk.Frame(views, background=BG)
-    j_out, jc = card(join, fill="both", expand=True)
+    j_out, jc = card(share)
     jc.columnconfigure(0, weight=1, uniform="j")
     jc.columnconfigure(1, weight=1, uniform="j")
     left = tk.Frame(jc, background=CARD)
@@ -893,10 +958,11 @@ def run() -> int:
     right = tk.Frame(jc, background=CARD)
     right.grid(row=0, column=1, sticky="nsew")
 
-    label(left, "Let another PC control this one", "h2").pack(anchor="w")
-    autowrap(label(left, "Start sharing on the other PC, then pick it below or type what "
-                         "its window shows.", "small", MUTED)).pack(anchor="w", fill="x",
-                                                                      pady=(4, 14))
+    autowrap(label(left, "Use another PC's mouse and keyboard here", "h2"), 10).pack(
+        anchor="w", fill="x")
+    autowrap(label(left, "Start sharing on the other PC, then pick it on the right or type "
+                         "what its window shows.", "small", MUTED)).pack(anchor="w", fill="x",
+                                                                        pady=(4, 14))
     label(left, "ADDRESS", "small", MUTED).pack(anchor="w")
     host_var = tk.StringVar(value=cfg.get("last_host", ""))
     entry(left, host_var).pack(anchor="w", fill="x", pady=(2, 10))
@@ -918,12 +984,6 @@ def run() -> int:
             url = page.resolve().as_uri()
         webbrowser.open(url or "https://adhil-bit.github.io/one-tap/")
 
-    label(left, "FROM ANYWHERE", "small", MUTED).pack(anchor="w", pady=(22, 0))
-    autowrap(label(left, "See and control another PC, a tablet or a phone over the "
-                         "internet: turn on \"from anywhere\" on that device, then type "
-                         "its ID and code in the viewer.", "small", MUTED)).pack(
-        anchor="w", fill="x", pady=(2, 8))
-    link(left, "Open remote viewer", open_remote_viewer).pack(anchor="w")
 
     fh = tk.Frame(right, background=CARD)
     fh.pack(fill="x")
@@ -958,7 +1018,11 @@ def run() -> int:
                                                                 render_found()))
 
     # =========================================================== settings view
-    settings = tk.Frame(views, background=BG)
+    settings_view = tk.Frame(views, background=BG)
+    section_head(settings_view, "settings", "Settings",
+                 f"This PC: {cfg.get('name') or 'this computer'}")
+    settings = tk.Frame(settings_view, background=BG)
+    settings.pack(fill="both", expand=True)
     settings.columnconfigure(0, weight=1, uniform="s")
     settings.columnconfigure(1, weight=1, uniform="s")
     s_out, sc_card = card(settings)
@@ -1071,60 +1135,70 @@ def run() -> int:
              lambda v: threading.Thread(target=session.set_audio, args=(v,),
                                         daemon=True).start())
 
-    # remote screen access: Allow control / View only / Off
-    srow = tk.Frame(gc, background=CARD)
-    srow.pack(fill="x", pady=(10, 0))
-    autowrap(label(srow, "Remote screen: phones and tablets can see this PC's screen",
-                   "small")).pack(anchor="w", fill="x")
-    seg_row = tk.Frame(srow, background=CARD)
-    seg_row.pack(anchor="w", pady=(6, 0))
-    screen_choice = {"v": cfg.get("screen_access", "control")}
-    screen_pills: dict = {}
-
-    def pick_screen(choice: str) -> None:
-        screen_choice["v"] = choice
-        cfg["screen_access"] = choice
-        config.save(cfg)
-        for m, pill in screen_pills.items():
-            pill.config_(kind="primary" if m == choice else "ghost")
-        threading.Thread(target=session.set_screen_mode, args=(choice,),
-                         daemon=True).start()
-
-    for s_mode, s_text in (("control", "Allow control"), ("view", "View only"),
-                           ("off", "Off")):
-        s_pill = Pill(seg_row, s_text, lambda m=s_mode: pick_screen(m),
-                      kind="primary" if screen_choice["v"] == s_mode else "ghost",
-                      height=30)
-        s_pill.pack(side="left", padx=(0, 6))
-        screen_pills[s_mode] = s_pill
     settings.rowconfigure(0, weight=1)
+
+    h_out, hc = card(settings)
+    label(hc, "Connection help", "h2").pack(anchor="w", pady=(0, 6))
+
+    def help_row(title: str, sub: str, action: str, fn) -> None:
+        row = tk.Frame(hc, background=CARD)
+        row.pack(fill="x", pady=5)
+        t = tk.Frame(row, background=CARD)
+        t.pack(side="left", fill="x", expand=True)
+        label(t, title, "small").pack(anchor="w")
+        autowrap(label(t, sub, "small", MUTED), 120).pack(anchor="w", fill="x")
+        if fn is None:
+            label(row, action, "small", GOOD).pack(side="right")
+        else:
+            link(row, action, fn).pack(side="right")
+
+    if sys.platform.startswith("linux"):
+        if on_wayland():
+            help_row("Display server: Wayland", "The mouse can't cross on Wayland. "
+                     "Switch to Xorg, then restart.", "Switch to Xorg",
+                     lambda: threading.Thread(target=lambda: results.put(
+                         ("xorg", switch_to_xorg())), daemon=True).start())
+        else:
+            help_row("Display server: Xorg", "Needed to share the mouse", "✓ Ready", None)
+    help_row("Relay for mobile data", "Free TURN server for networks that block direct "
+             "links (remote screen)", "Set up", lambda: relay_dialog())
+    help_row("Activity log", "What happened, for troubleshooting", "Show",
+             lambda: toggle_activity())
 
     # ---- Internet access (Share tab) -----------------------------------------------
     from .internet import VIEWER_URL, new_id, pretty_id
-    i_out, ic = card(share)
+    remote_view = tk.Frame(views, background=BG)
+    section_head(remote_view, "remote", "Remote screen",
+                 "See and control a device from anywhere, like AnyDesk, or let someone "
+                 "see and control this PC. Works over the internet.")
+    remote = tk.Frame(remote_view, background=BG)
+    remote.pack(fill="both", expand=True)
+    remote.columnconfigure(0, weight=1, uniform="r")
+    remote.columnconfigure(1, weight=1, uniform="r")
+    i_out, ic = card(remote)
     i_out.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(16, 0))
     i_top = tk.Frame(ic, background=CARD)
     i_top.pack(fill="x")
     i_text = tk.Frame(i_top, background=CARD)
     i_text.pack(side="left", fill="x", expand=True)
-    label(i_text, "Access this PC from anywhere", "h2").pack(anchor="w")
+    label(i_text, "Let others control this PC", "h2").pack(anchor="w")
     viewer_url = cfg.get("viewer_url") or VIEWER_URL
-    autowrap(label(i_text, f"Open {viewer_url} on any phone, tablet or laptop, then type "
-                           "this PC's ID and the pairing code. Free, encrypted, no account. "
-                           "Needs Chrome, Edge or Chromium on this PC.", "small", MUTED)
+    autowrap(label(i_text, "Anyone with the ID and code can see this screen from any "
+                           "browser. Free, encrypted, no account. Needs Chrome, Edge or "
+                           "Chromium on this PC.", "small", MUTED), 70
              ).pack(anchor="w", fill="x", pady=(2, 0))
     i_detail = tk.Frame(ic, background=CARD)
     i_ids = tk.Frame(i_detail, background=CARD)
     i_ids.pack(anchor="w", fill="x", pady=(8, 0))
     i_idcol = tk.Frame(i_ids, background=CARD)
-    i_idcol.pack(side="left", padx=(0, 36))
+    i_idcol.pack(anchor="w")
     label(i_idcol, "PC ID", "small", MUTED).pack(anchor="w")
-    i_id = label(i_idcol, "", "h1", ACCENT)
+    i_id = label(i_idcol, "", "h1", REMOTE_TEXT)
     i_id.pack(anchor="w")
     i_codecol = tk.Frame(i_ids, background=CARD)
-    i_codecol.pack(side="left")
+    i_codecol.pack(anchor="w", pady=(8, 0))
     label(i_codecol, "PAIRING CODE", "small", MUTED).pack(anchor="w")
-    label(i_codecol, textvariable=code_var, font="h1", fg=ACCENT).pack(anchor="w")
+    label(i_codecol, textvariable=code_var, font="h1", fg=REMOTE_TEXT).pack(anchor="w")
     i_state = label(i_detail, "", "small", MUTED)
     i_state.pack(anchor="w")
     i_links = tk.Frame(i_detail, background=CARD)
@@ -1185,13 +1259,71 @@ def run() -> int:
                 internet_toggle(True)
         Pill(win, "Save", save, height=34).pack(anchor="w", pady=(14, 0))
 
-    link(i_links, "Copy viewer link", copy_link).pack(side="left")
-    link(i_links, "Open viewer", lambda: __import__("webbrowser").open(viewer_url)).pack(
-        side="left", padx=(16, 0))
+    link(i_links, "Copy link to send", copy_link).pack(side="left")
     link(i_links, "Relay (mobile data)", relay_dialog).pack(side="left", padx=(16, 0))
     link(i_links, "New ID", new_pc_id).pack(side="left", padx=(16, 0))
     Switch(i_top, bool(cfg.get("internet", False)), internet_toggle).pack(side="right",
                                                                          anchor="n")
+    # remote screen access: Allow control / View only / Off
+    srow = tk.Frame(ic, background=CARD)
+    srow.pack(fill="x", pady=(12, 0))
+    label(srow, "People who connect can", "small").pack(anchor="w")
+    seg_row = tk.Frame(srow, background=CARD)
+    seg_row.pack(anchor="w", pady=(6, 0))
+    screen_choice = {"v": cfg.get("screen_access", "control")}
+    screen_pills: dict = {}
+
+    def pick_screen(choice: str) -> None:
+        screen_choice["v"] = choice
+        cfg["screen_access"] = choice
+        config.save(cfg)
+        for m, pill in screen_pills.items():
+            pill.config_(kind="remote" if m == choice else "ghost")
+        threading.Thread(target=session.set_screen_mode, args=(choice,),
+                         daemon=True).start()
+
+    for s_mode, s_text in (("control", "See and control"), ("view", "Only see"),
+                           ("off", "Nobody")):
+        s_pill = Pill(seg_row, s_text, lambda m=s_mode: pick_screen(m),
+                      kind="remote" if screen_choice["v"] == s_mode else "ghost",
+                      height=30)
+        s_pill.pack(side="left", padx=(0, 6))
+        screen_pills[s_mode] = s_pill
+
+    # ---- control another device (opens the viewer in the browser) ----------------
+    r_out, rc = card(remote)
+    label(rc, "Control another device", "h2").pack(anchor="w")
+    autowrap(label(rc, "PCs, laptops and Android phones running edgeflow. On the other "
+                       "device: Remote screen → turn on access; it shows the ID and code.",
+                   "small", MUTED)).pack(anchor="w", fill="x", pady=(2, 12))
+    label(rc, "DEVICE ID", "small", MUTED).pack(anchor="w")
+    rid_var = tk.StringVar(value=cfg.get("last_remote_id", ""))
+    entry(rc, rid_var).pack(anchor="w", fill="x", pady=(2, 10))
+    label(rc, "PAIRING CODE", "small", MUTED).pack(anchor="w")
+    rcode_var = tk.StringVar()
+    entry(rc, rcode_var).pack(anchor="w", fill="x", pady=(2, 14))
+
+    def control_device() -> None:
+        import webbrowser
+        from urllib.parse import quote
+        rid = "".join(ch for ch in rid_var.get() if ch.isdigit())
+        code = rcode_var.get().strip()
+        if len(rid) != 9 or len("".join(ch for ch in code if ch.isalnum())) < 6:
+            messagebox.showwarning("edgeflow", "Type the 9-digit device ID and the "
+                                               "6-digit pairing code from the other device.")
+            return
+        cfg["last_remote_id"] = pretty_id(rid)
+        config.save(cfg)
+        # the code stays in the page address after '#', which never leaves this PC
+        webbrowser.open(f"{viewer_url}#id={rid}&code={quote(code)}&auto=1")
+
+    Pill(rc, "Connect", control_device, kind="remote", width=140, height=40).pack(anchor="w")
+    r_links = tk.Frame(rc, background=CARD)
+    r_links.pack(anchor="w", pady=(12, 0))
+    link(r_links, "Open the viewer", open_remote_viewer).pack(side="left")
+    autowrap(label(rc, "No answer on mobile data? Add a free relay in Settings → "
+                       "Connection help.", "small", MUTED)).pack(anchor="w", fill="x",
+                                                                pady=(12, 0))
 
     def render_internet() -> None:
         info = session.internet_info()
@@ -1308,16 +1440,20 @@ def run() -> int:
 
     # ---- one column on narrow windows ------------------------------------------------
     def relayout(narrow: bool) -> None:
-        for w in (c_out, d_out, q_out, i_out, s_out, f_out, g_out, left, right):
+        for w in (c_out, d_out, q_out, i_out, s_out, f_out, g_out, left, right, j_out,
+                  r_out, h_out):
             w.grid_forget()
         if narrow:
             c_out.grid(row=0, column=0, columnspan=2, sticky="nsew")
             d_out.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
             q_out.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(16, 0))
-            i_out.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+            j_out.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+            i_out.grid(row=0, column=0, columnspan=2, sticky="ew")
+            r_out.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(16, 0))
             s_out.grid(row=0, column=0, columnspan=2, sticky="nsew")
             f_out.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
             g_out.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
+            h_out.grid(row=3, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
             left.grid(row=0, column=0, columnspan=2, sticky="nsew")
             right.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(20, 0))
             share.rowconfigure(0, weight=0)
@@ -1326,10 +1462,13 @@ def run() -> int:
             c_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
             d_out.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
             q_out.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(16, 0))
-            i_out.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(16, 0))
-            s_out.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(0, 8))
+            j_out.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+            i_out.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+            r_out.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+            s_out.grid(row=0, column=0, rowspan=3, sticky="nsew", padx=(0, 8))
             f_out.grid(row=0, column=1, sticky="new", padx=(8, 0))
             g_out.grid(row=1, column=1, sticky="new", padx=(8, 0), pady=(16, 0))
+            h_out.grid(row=2, column=1, sticky="new", padx=(8, 0), pady=(16, 0))
             left.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
             right.grid(row=0, column=1, sticky="nsew")
             share.rowconfigure(0, weight=1)
@@ -1366,10 +1505,11 @@ def run() -> int:
         status_line.configure(text=line[:110])
 
     def show_view() -> None:
-        for v in (share, join, settings):
+        for v in (mouse_view, remote_view, settings_view):
             v.pack_forget()
-        {"share": share, "join": join, "settings": settings}[mode["view"]].pack(
-            fill="both", expand=True)
+        {"mouse": mouse_view, "remote": remote_view,
+         "settings": settings_view}[mode["view"]].pack(fill="both", expand=True)
+        root.after_idle(fit_views)
         refresh_buttons()
 
     # ---- behaviour ---------------------------------------------------------------------
@@ -1385,8 +1525,7 @@ def run() -> int:
             main_btn.config_(text="Disconnect", kind="danger", enabled=not b)
         else:
             draw_status("Not sharing", False)
-            main_btn.config_(text="Start sharing" if mode["view"] == "share" else
-                             "Start sharing", kind="primary", enabled=not b)
+            main_btn.config_(text="Start sharing", kind="primary", enabled=not b)
         join_btn.config_(text="Disconnect" if session.mode == "join" else "Connect",
                          enabled=not b and session.mode != "host")
         send_btn.config_(enabled=not b and session.mode == "host")
@@ -1422,10 +1561,7 @@ def run() -> int:
             refresh_buttons()
             render_devices(force=True)
             return
-        if mode["view"] == "join":
-            on_join()
-        else:
-            start_share()
+        start_share()
 
     def on_join() -> None:
         if session.mode == "join":
@@ -1554,6 +1690,12 @@ def run() -> int:
         render_devices()
         render_screen_banner()
         render_internet()
+        # a section that grew (text wrapped, a card appeared) needs the scroll
+        # area resized too, or Tk squeezes its rows
+        req = (views.winfo_reqheight(), views.winfo_reqwidth())
+        if req != layout_state.get("req"):
+            layout_state["req"] = req
+            fit_views()
         root.after(400, tick)
 
     def on_close() -> None:
@@ -1565,7 +1707,7 @@ def run() -> int:
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
-    draw_seg()
+    draw_side()
     show_view()
     render_devices(force=True)
     render_found()
