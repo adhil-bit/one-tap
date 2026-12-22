@@ -32,6 +32,13 @@ class Palette(dark: Boolean) {
     val warnSoft = if (dark) 0xFF33270F.toInt() else 0xFFFEF3E2.toInt()
     val danger = if (dark) 0xFFF26B6B.toInt() else 0xFFDC2626.toInt()
     val off = if (dark) 0xFF262A33.toInt() else 0xFFEEF0F4.toInt()
+    // the second flow, "Remote screen", has its own colour so it never looks
+    // like the mouse & keyboard flow
+    val remote = if (dark) 0xFF9B6BFF.toInt() else 0xFF7C3AED.toInt()
+    val remoteSoft = if (dark) 0xFF2A1F44.toInt() else 0xFFF1EBFE.toInt()
+    val remoteText = if (dark) 0xFFD4C2FF.toInt() else 0xFF5B21B6.toInt()
+    val accentText = if (dark) 0xFFB9CEFF.toInt() else 0xFF1E40AF.toInt()
+    val isDark = dark
 
     companion object {
         fun of(ctx: Context): Palette = Palette(
@@ -108,11 +115,15 @@ class Ui(val ctx: Context) {
             "soft" -> Triple(p.accentSoft, p.accent, 0)
             "danger" -> Triple(p.off, p.danger, 0)
             "good" -> Triple(p.goodSoft, p.good, 0)
+            "remote" -> Triple(p.remote, Color.WHITE, 0)
+            "remoteSoft" -> Triple(p.remoteSoft, p.remoteText, 0)
+            "dark" -> Triple(p.text, p.card, 0)
+            "onAccent" -> Triple(Color.WHITE, 0xFF1E3A8A.toInt(), 0)
             else -> Triple(p.card, p.text, p.line)
         }
         v.setTextColor(fg)
-        v.background = ripple(rounded(bg, 24, if (stroke != 0) 1 else 0, stroke),
-            if (kind == "primary") 0x33FFFFFF else 0x22000000)
+        v.background = ripple(rounded(bg, 14, if (stroke != 0) 1 else 0, stroke),
+            if (kind == "primary" || kind == "remote" || kind == "dark") 0x33FFFFFF else 0x22000000)
     }
 
     fun pill(label: String, fg: Int, bg: Int) = text(label, 12f, fg, true).apply {
