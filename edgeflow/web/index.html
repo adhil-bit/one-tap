@@ -45,6 +45,8 @@
           min-height:40px; cursor:pointer; white-space:nowrap; backdrop-filter:blur(6px); }
   .chip.on { background:var(--accent); }
   #bRe { font-size:18px; line-height:1; padding:6px 13px; }
+  .chip.nav { display:none; font-size:17px; line-height:1; min-width:44px; }
+  body.phone .chip.nav { display:inline-flex; align-items:center; justify-content:center; }
   #bRe.spin span { display:inline-block; animation:efspin 1s linear infinite; }
   @keyframes efspin { to { transform:rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { #bRe.spin span { animation:none; } }
@@ -96,6 +98,9 @@
     <div id="bar">
       <button class="chip" id="bClose">✕ Close</button>
       <button class="chip" id="bRe" aria-label="Reconnect" title="Reconnect"><span>⟳</span></button>
+      <button class="chip nav" id="bNavBack" aria-label="Back" title="Back (Esc)">◁</button>
+      <button class="chip nav" id="bNavHome" aria-label="Home" title="Home">○</button>
+      <button class="chip nav" id="bNavRecent" aria-label="Recent apps" title="Recent apps (Alt+Tab)">▢</button>
       <button class="chip" id="bKb">⌨ Keyboard</button>
       <button class="chip" id="bMode">👆 Touch</button>
       <button class="chip" id="bFit" style="display:none">Fit screen</button>
@@ -229,6 +234,7 @@ async function start() {
       clearTimeout(timer);
       pcName = String(a.name || "your PC");
       viewOnly = a.mode === "view";
+      peerPhone = a.kind === "phone";
       say("Connecting to " + pcName + "…", "busy");
       await pc.setRemoteDescription({ type: "answer", sdp: a.sdp });
       timer = setTimeout(() => { if (!live) fail("Couldn't reach the PC",
@@ -297,6 +303,9 @@ let route = "";
 const sigLog = [];
 function goLive() {
   live = true;
+  // a phone's own Back / Home / Recents keys aren't always in its shared
+  // picture, so the bar has them when the other side is a phone
+  document.body.classList.toggle("phone", peerPhone);
   healing = false; healTries = 0; clearTimeout(healT);
   $("bRe").classList.remove("spin");
   lastPong = Date.now(); pongFrames = -1; frameMark = null; pongSeen = false; vw = null;
@@ -661,16 +670,40 @@ function tap() {
 
 // ---------------------------------------------------------------- keyboard
 const held = new Set();
+// A phone or tablet on the other side types best with text, not key codes:
+// letters arrive in the right layout (not US-only), in short bursts that the
+// phone puts into the text box at once, and held keys repeat (a PC repeats a
+// held key by itself, a phone doesn't).
+let peerPhone = false, typed = "", typedT = null;
+const EDIT_KEYS = /^KEY_(BACKSPACE|DELETE|LEFT|RIGHT|UP|DOWN|ENTER|TAB|HOME|END|PAGEUP|PAGEDOWN)$/;
+function flushTyped() {
+  clearTimeout(typedT); typedT = null;
+  if (typed) { sendText(typed); typed = ""; }
+}
 document.addEventListener("keydown", (e) => {
   if (!live || e.isComposing) return;
+  if (peerPhone && e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && !viewOnly) {
+    e.preventDefault();
+    typed += e.key;
+    if (!typedT) typedT = setTimeout(flushTyped, 30);
+    return;
+  }
   const k = EF.KEYS[e.code];
   if (!k) return;
   e.preventDefault();
-  if (e.repeat) return;              // the PC repeats a held key by itself
+  flushTyped();                        // keep the order: text typed before this key goes first
+  if (e.repeat) {
+    if (peerPhone && EDIT_KEYS.test(k)) { key(k, false); key(k, true); }
+    return;
+  }
   held.add(k); key(k, true);
 });
 document.addEventListener("keyup", (e) => {
   if (!live) return;
+  if (peerPhone && e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();          // went as text: there's no key to let go of
+    return;
+  }
   const k = EF.KEYS[e.code];
   if (!k) return;
   e.preventDefault();
@@ -736,6 +769,16 @@ for (const [label, k] of [["Esc", "KEY_ESC"], ["Tab", "KEY_TAB"], ["←", "KEY_L
 }
 
 // ---------------------------------------------------------------- toolbar
+// the phone's navigation keys
+function tapKeys(...ks) {
+  if (viewOnly) return;
+  for (const k of ks) key(k, true);
+  for (const k of ks.slice().reverse()) key(k, false);
+}
+$("bNavBack").addEventListener("click", () => tapKeys("KEY_ESC"));
+$("bNavHome").addEventListener("click", () => tapKeys("KEY_LEFTMETA"));
+$("bNavRecent").addEventListener("click", () => tapKeys("KEY_LEFTALT", "KEY_TAB"));
+
 // ⟳: rebuild the connection now (the picture stays until the new one comes)
 $("bRe").addEventListener("click", () => {
   if (!lastTry) return;
@@ -762,7 +805,7 @@ addEventListener("pagehide", () => { releaseAll(); cleanup(); });
 
 // tests and app links can connect straight away
 if (P.get("auto") === "1" && EF.cleanId($("pcid").value) && $("code").value) start();
-window.__ef = { get pc() { return pc; }, get healing() { return healing; }, sigLog, get live() { return live; }, get route() { return route; }, get viewOnly() { return viewOnly; },
+window.__ef = { get pc() { return pc; }, get peerPhone() { return peerPhone; }, get healing() { return healing; }, sigLog, get live() { return live; }, get route() { return route; }, get viewOnly() { return viewOnly; },
                 move, btn, key, scroll, sendText, tapKey };
 </script>
 </body>

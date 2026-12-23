@@ -59,7 +59,25 @@ function wsBridge() {
 function httpBridge() {
   let after = 0;
   return {
-    send(o) { fetch(`/event?t=${TOK}`, { method: "POST", body: JSON.stringify(o) }).catch(() => {}); },
+    // one POST at a time, in order, carrying everything queued meanwhile: a
+    // request per mouse move (60 a second) arrived out of order, so the pointer
+    // jittered and a click's down and up could swap. Moves are merged.
+    q: [], busy: false,
+    send(o) {
+      const last = this.q[this.q.length - 1];
+      if (last && o.t === "in" && last.t === "in" && o.vid === last.vid && o.ev && last.ev &&
+          o.ev.e === "m" && last.ev.e === "m") this.q[this.q.length - 1] = o;
+      else this.q.push(o);
+      this.pump();
+    },
+    async pump() {
+      if (this.busy || !this.q.length) return;
+      this.busy = true;
+      const batch = this.q.splice(0, this.q.length);
+      try { await fetch(`/event?t=${TOK}`, { method: "POST", body: JSON.stringify(batch) }); } catch (_) {}
+      this.busy = false;
+      this.pump();
+    },
     start(h) {
       h.open();
       (async () => {
@@ -363,7 +381,8 @@ async function onOffer(src, p, via) {
   await EF.gathered(pc, 4000);
   const sdp = pc.localDescription.sdp;
   reply_(src, { sdp, proof: EF.proof(key, "edgeflow-web-answer:", sdp + ":" + p.proof),
-               name: cfg.name, mode: cfg.mode, w: cfg.w || 0, h: cfg.h || 0 });
+               name: cfg.name, mode: cfg.mode, w: cfg.w || 0, h: cfg.h || 0,
+               kind: cfg.source === "frames" ? "phone" : "pc" });
   // a viewer that never connects is dropped
   setTimeout(() => { if (viewers.get(src) === v && !v.connected) drop(src, ""); }, 30000);
 }

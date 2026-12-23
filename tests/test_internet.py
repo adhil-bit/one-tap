@@ -483,18 +483,66 @@ class TestTabletHost(unittest.TestCase):
         self.assertTrue(wait_for(lambda: any(e.get("state") == "connected"
                                              for e in self.tab.of("viewer"))))
         pg.mouse.click(640, 400)
-        pg.keyboard.press("KeyA")
+        pg.keyboard.press("Enter")
         pg.evaluate("window.__ef.sendText('hello')")
         self.assertTrue(wait_for(lambda: self.tab.of("text"), 5))
         evs = [e["ev"] for e in self.tab.of("in")]
         self.assertTrue(any(e["e"] == "b" and e["b"] == 1 for e in evs), evs)
-        self.assertTrue(any(e["e"] == "k" and e["k"] == "KEY_A" for e in evs))
+        self.assertTrue(any(e["e"] == "k" and e["k"] == "KEY_ENTER" for e in evs))
         m = [e for e in evs if e["e"] == "m"][-1]
         self.assertAlmostEqual(m["x"], 0.5, delta=0.02)
         self.assertEqual(self.tab.of("text")[-1]["text"], "hello")
         # the tablet ends the session
         self.tab.push({"t": "kick", "why": "The tablet ended the session."})
         pg.wait_for_selector("#banner", state="visible", timeout=8000)
+
+    def test_input_reaches_the_phone_in_order_and_batched(self):
+        """Mouse moves were one request each and could overtake each other:
+        now they go in order, merged, with the click's down before its up."""
+        pg = self.viewer()
+        self._live(pg)
+        self.tab.events.clear()
+        for i in range(60):
+            pg.mouse.move(200 + i * 10, 300)
+        pg.mouse.down()
+        pg.mouse.up()
+        self.assertTrue(wait_for(lambda: sum(1 for e in self.tab.of("in") if e["ev"]["e"] == "b") >= 2, 5))
+        evs = [e["ev"] for e in self.tab.of("in")]
+        moves = [e for e in evs if e["e"] == "m"]
+        xs = [e["x"] for e in moves]
+        self.assertEqual(xs, sorted(xs), "moves arrived out of order")
+        btn = [e["d"] for e in evs if e["e"] == "b"]
+        self.assertEqual(btn, [1, 0])
+        self.assertAlmostEqual(moves[-1]["x"], (200 + 59 * 10) / 1280, delta=0.02)
+
+    def test_typing_to_a_phone_goes_as_text(self):
+        """Letters go to a phone as text (any keyboard layout, in bursts);
+        editing keys still go as keys."""
+        pg = self.viewer()
+        self._live(pg)
+        self.tab.events.clear()
+        self.assertTrue(pg.evaluate("window.__ef.peerPhone"), "the viewer didn't learn it's a phone")
+        pg.mouse.click(640, 400)
+        pg.keyboard.type("Hello, world!", delay=15)
+        pg.keyboard.press("Backspace")
+        self.assertTrue(wait_for(lambda: "".join(e["text"] for e in self.tab.of("text")) == "Hello, world!", 5),
+                        self.tab.of("text"))
+        self.assertLess(len(self.tab.of("text")), 13, "one message per letter")
+        self.assertTrue(wait_for(lambda: any(e["ev"].get("k") == "KEY_BACKSPACE"
+                                             for e in self.tab.of("in")), 5))
+        keys = [e["ev"].get("k") for e in self.tab.of("in") if e["ev"]["e"] == "k"]
+        self.assertNotIn("KEY_H", keys)
+
+    def test_phone_navigation_buttons(self):
+        """Back / Home / Recents in the bar, for a phone only."""
+        pg = self.viewer()
+        self._live(pg)
+        self.assertTrue(pg.is_visible("#bNavBack"))
+        self.tab.events.clear()
+        pg.click("#bNavBack"); pg.click("#bNavHome"); pg.click("#bNavRecent")
+        self.assertTrue(wait_for(lambda: sum(1 for e in self.tab.of("in") if e["ev"]["e"] == "k") >= 8, 5))
+        downs = [e["ev"]["k"] for e in self.tab.of("in") if e["ev"]["e"] == "k" and e["ev"].get("d")]
+        self.assertEqual(downs, ["KEY_ESC", "KEY_LEFTMETA", "KEY_LEFTALT", "KEY_TAB"])
 
     def test_wrong_code_for_the_tablet(self):
         pg = self.viewer(code="999-999")
