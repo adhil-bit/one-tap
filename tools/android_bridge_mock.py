@@ -36,6 +36,7 @@ class MockAndroidBridge:
         self.config = dict(config, t="config", source="frames", probe=False)
         self.size = size
         self.events: list[dict] = []
+        self.posts = 0
         self.msgs: list[dict] = []
         self.cv = threading.Condition()
         self.frame = b""
@@ -128,10 +129,12 @@ class MockAndroidBridge:
                 ctype = "text/html" if url.path.endswith("html") else "text/javascript"
                 self._reply(sock, "200 OK", body, ctype + "; charset=utf-8")
             elif method == "POST" and url.path == "/event":
-                msg = json.loads(rest[:n].decode("utf-8") or "{}")
-                self.events.append(msg)
-                if msg.get("t") == "hello":
-                    self.push(self.config)
+                got = json.loads(rest[:n].decode("utf-8") or "{}")
+                self.posts += 1
+                for msg in (got if isinstance(got, list) else [got]):   # batches, in order
+                    self.events.append(msg)
+                    if msg.get("t") == "hello":
+                        self.push(self.config)
                 self._reply(sock, "200 OK", b"{}", "application/json")
             elif method == "GET" and url.path == "/poll":
                 after = int(q.get("after", "0"))

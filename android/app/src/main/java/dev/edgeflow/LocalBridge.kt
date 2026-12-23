@@ -130,8 +130,14 @@ class LocalBridge(private val ctx: Context, private val onEvent: (JSONObject) ->
                         if (path.endsWith(".html")) "text/html; charset=utf-8" else "text/javascript; charset=utf-8")
                 }
                 method == "POST" && path == "/event" -> {
-                    val m = try { JSONObject(String(body, 0, got, Charsets.UTF_8)) } catch (e: Exception) { null }
-                    if (m != null) onEvent(m)
+                    // the page sends its events in batches, in order: [ {...}, {...} ]
+                    val raw = String(body, 0, got, Charsets.UTF_8).trim()
+                    try {
+                        if (raw.startsWith("[")) {
+                            val arr = JSONArray(raw)
+                            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(onEvent)
+                        } else onEvent(JSONObject(raw))
+                    } catch (_: Exception) {}
                     reply(out, "200 OK", "{}".toByteArray(), "application/json")
                 }
                 method == "GET" && path == "/poll" -> {

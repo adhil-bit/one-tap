@@ -197,9 +197,27 @@ class EdgeAccessibilityService : AccessibilityService() {
     fun cursorNorm(): FloatArray = floatArrayOf(
         cursorX / max(1f, screenWidth() - 1f), cursorY / max(1f, screenHeight() - 1f))
 
-    /** Text typed on the viewer goes into the focused field. */
-    fun typeText(s: String) = main.post {
-        val n = editable() ?: return@post
+    /** Text typed on the viewer goes into the focused field. Fast typing is
+     *  gathered and put in as one burst: one read and one write per burst
+     *  instead of per letter (letters went missing, and apps redrew the box
+     *  on every key). */
+    fun typeText(s: String) = main.post { queueTyping(s) }
+
+    private val typing = StringBuilder()
+    private val flushTyping = Runnable { flushTypingNow() }
+
+    private fun queueTyping(s: String) {
+        typing.append(s)
+        main.removeCallbacks(flushTyping)
+        main.postDelayed(flushTyping, 25)
+    }
+
+    private fun flushTypingNow() {
+        main.removeCallbacks(flushTyping)
+        if (typing.isEmpty()) return
+        val s = typing.toString()
+        typing.setLength(0)
+        val n = editable() ?: return
         val parts = s.split("\n")
         parts.forEachIndexed { i, part ->
             if (part.isNotEmpty()) insert(n, part)
@@ -346,6 +364,13 @@ class EdgeAccessibilityService : AccessibilityService() {
         }
         held.add(k)
         if (k.endsWith("CTRL") || k.endsWith("ALT") || k.endsWith("SHIFT")) return
+        // plain letters and symbols join the typing burst; any other key first
+        // puts in what was typed before it, so the order stays right
+        if (!mod("CTRL") && !mod("ALT")) {
+            val c = charFor(k, mod("SHIFT"))
+            if (c != null && k != "KEY_TAB") { queueTyping(c); return }
+        }
+        flushTypingNow()
         if (k == "KEY_CAPSLOCK") { capsLock = !capsLock; return }
         val ctrl = mod("CTRL"); val alt = mod("ALT"); val shift = mod("SHIFT")
 
@@ -433,13 +458,29 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     private fun fieldKey(n: AccessibilityNodeInfo) = "${n.windowId}:${n.viewIdResourceName}"
 
+    /** What we last wrote into a field: right after a write, the node can
+     *  still report the old text for a moment, and building on that loses
+     *  the letters just typed. */
+    private data class Wrote(val key: String, val before: String, val text: String, val caret: Int, val at: Long)
+    private var wrote: Wrote? = null
+
+    private fun recent(n: AccessibilityNodeInfo): Wrote? {
+        val w = wrote ?: return null
+        if (w.key != fieldKey(n) || SystemClock.uptimeMillis() - w.at > 600) return null
+        val now = n.text?.toString() ?: ""
+        return if (now == w.before && now != w.text) w else null     // still showing the old text
+    }
+
     private fun currentText(n: AccessibilityNodeInfo): String {
         if (n.isPassword) return shadow[fieldKey(n)]?.toString() ?: ""
+        n.refresh()
+        recent(n)?.let { return it.text }
         if (Build.VERSION.SDK_INT >= 26 && n.isShowingHintText) return ""
         return n.text?.toString() ?: ""
     }
 
     private fun selection(n: AccessibilityNodeInfo, len: Int): Pair<Int, Int> {
+        recent(n)?.let { return it.caret.coerceIn(0, len) to it.caret.coerceIn(0, len) }
         var s = n.textSelectionStart; var e = n.textSelectionEnd
         if (s < 0 || e < 0 || n.isPassword) { s = len; e = len }
         return min(s, e).coerceIn(0, len) to max(s, e).coerceIn(0, len)
@@ -447,6 +488,7 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     private fun setText(n: AccessibilityNodeInfo, text: String, caret: Int) {
         if (n.isPassword) shadow[fieldKey(n)] = StringBuilder(text)
+        wrote = Wrote(fieldKey(n), n.text?.toString() ?: "", text, caret, SystemClock.uptimeMillis())
         n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         })

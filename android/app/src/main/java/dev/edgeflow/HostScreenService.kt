@@ -222,7 +222,7 @@ class HostScreenService : Service() {
         val img = try { rd.acquireLatestImage() } catch (e: Exception) { null } ?: return
         try {
             val now = SystemClock.uptimeMillis()
-            val gap = if (viewers.isEmpty()) 1000L else 80L      // about 12 a second while watched
+            val gap = if (viewers.isEmpty()) 1000L else 50L      // up to 20 a second while watched
             if (now - lastFrame < gap) return
             lastFrame = now
             val plane = img.planes[0]
@@ -236,7 +236,7 @@ class HostScreenService : Service() {
             b!!.copyPixelsFromBuffer(plane.buffer)
             val src = if (rowPixels != img.width) Bitmap.createBitmap(b, 0, 0, img.width, img.height) else b
             val out = ByteArrayOutputStream(96 * 1024)
-            src.compress(Bitmap.CompressFormat.JPEG, 72, out)
+            src.compress(Bitmap.CompressFormat.JPEG, 62, out)   // lighter: faster to make and to send
             if (src !== b) src.recycle()
             FrameHub.put(out.toByteArray())
         } catch (e: Exception) {
