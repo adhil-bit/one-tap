@@ -680,9 +680,15 @@ function flushTyped() {
   clearTimeout(typedT); typedT = null;
   if (typed) { sendText(typed); typed = ""; }
 }
+// A letter or symbol for the phone. AltGr (₹, €, @ on many layouts) looks like
+// Ctrl+Alt on Windows, but it types a character too.
+function isText(e) {
+  return peerPhone && e.key && e.key.length === 1 && !e.metaKey &&
+    ((!e.ctrlKey && !e.altKey) || (e.getModifierState && e.getModifierState("AltGraph")));
+}
 document.addEventListener("keydown", (e) => {
   if (!live || e.isComposing) return;
-  if (peerPhone && e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && !viewOnly) {
+  if (isText(e) && !viewOnly) {
     e.preventDefault();
     typed += e.key;
     if (!typedT) typedT = setTimeout(flushTyped, 30);
@@ -700,7 +706,7 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("keyup", (e) => {
   if (!live) return;
-  if (peerPhone && e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+  if (isText(e)) {
     e.preventDefault();          // went as text: there's no key to let go of
     return;
   }

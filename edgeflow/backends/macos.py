@@ -66,9 +66,12 @@ VK = {
     "KEY_F8": 100, "KEY_F9": 101, "KEY_F10": 109, "KEY_F11": 103, "KEY_F12": 111,
     "KEY_LEFT": 123, "KEY_RIGHT": 124, "KEY_DOWN": 125, "KEY_UP": 126,
     "KEY_DELETE": 117, "KEY_HOME": 115, "KEY_END": 119, "KEY_PAGEUP": 116,
-    "KEY_PAGEDOWN": 121,
+    "KEY_PAGEDOWN": 121, "KEY_KPASTERISK": 67, "KEY_KPPLUS": 69,
 }
 VK_TO_KEY = {v: k for k, v in VK.items()}
+VK_TO_KEY.update({82: "KEY_0", 83: "KEY_1", 84: "KEY_2", 85: "KEY_3", 86: "KEY_4",
+                  87: "KEY_5", 88: "KEY_6", 89: "KEY_7", 91: "KEY_8", 92: "KEY_9",
+                  65: "KEY_DOT", 75: "KEY_SLASH", 76: "KEY_ENTER", 78: "KEY_MINUS"})
 
 CFUNCTYPE_TAP = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
                                  ctypes.c_void_p)

@@ -76,6 +76,48 @@ class TestX11EndToEnd(unittest.TestCase):
         for k in reversed(names):
             self.drv.inject(E.key(k, False)); time.sleep(0.04)
 
+    def got_key(self, name):
+        return any(m.type == "in" and m.get("k") == name for m in self.frames)
+
+    def tap_sym(self, sym):
+        """Press a real key by its X name (the driver's own table may lack it)."""
+        x = self.drv.xlib
+        kc = x.XKeysymToKeycode(self.drv.dpy, x.XStringToKeysym(sym.encode()))
+        self.assertTrue(kc, sym)
+        for down in (True, False):
+            self.drv.xtst.XTestFakeKeyEvent(self.drv.dpy, kc, down, 0)
+            x.XFlush(self.drv.dpy)
+            time.sleep(0.04)
+
+    def test_keyboard_follows_after_the_switch_shortcut(self):
+        """Ctrl+Alt+1 moved the mouse to the tablet but not the keyboard: the
+        shortcut's own key grab was still active, so XGrabKeyboard was refused
+        and never tried again."""
+        self.keys("KEY_LEFTCTRL", "KEY_LEFTALT", "KEY_1")
+        self.assertTrue(wait_for(lambda: self.host.remote is not None))
+        # Without a window manager keys reach the root window even when the grab
+        # was refused, so look at the grab itself and not only at the keys.
+        self.assertTrue(wait_for(lambda: self.be._grabbing, 2),
+                        "the keyboard was never grabbed: keys stay on the PC")
+        self.keys("KEY_A")
+        self.assertTrue(wait_for(lambda: self.got_key("KEY_A"), 2), "keyboard stayed on the PC")
+
+    def test_numpad_and_right_alt_reach_the_device(self):
+        self.cross_left()
+        time.sleep(0.3)
+        for sym, want in (("KP_Enter", "KEY_ENTER"), ("KP_Add", "KEY_KPPLUS"),
+                          ("KP_Multiply", "KEY_KPASTERISK"), ("KP_Subtract", "KEY_MINUS"),
+                          ("KP_Divide", "KEY_SLASH"), ("KP_Home", "KEY_HOME"),
+                          ("Alt_R", "KEY_RIGHTALT")):
+            self.tap_sym(sym)
+            self.assertTrue(wait_for(lambda: self.got_key(want), 2), f"{sym} was dropped")
+        self.tap_sym("Num_Lock")
+        try:
+            self.tap_sym("KP_Home")          # the 7 key
+            self.assertTrue(wait_for(lambda: self.got_key("KEY_7"), 2), "numpad 7 was dropped")
+        finally:
+            self.tap_sym("Num_Lock")
+
     def test_crossing_sticks_and_input_flows(self):
         self.cross_left()
         time.sleep(0.4)

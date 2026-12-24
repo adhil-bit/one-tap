@@ -408,7 +408,7 @@
       OSRight: "KEY_RIGHTMETA", ArrowUp: "KEY_UP", ArrowDown: "KEY_DOWN", ArrowLeft: "KEY_LEFT",
       ArrowRight: "KEY_RIGHT", Home: "KEY_HOME", End: "KEY_END", PageUp: "KEY_PAGEUP",
       PageDown: "KEY_PAGEDOWN", Insert: "KEY_INSERT", Delete: "KEY_DELETE", PrintScreen: "KEY_SYSRQ",
-      NumpadDecimal: "KEY_DOT", NumpadAdd: "KEY_EQUAL", NumpadSubtract: "KEY_MINUS",
+      NumpadDecimal: "KEY_DOT", NumpadAdd: "KEY_KPPLUS", NumpadMultiply: "KEY_KPASTERISK", NumpadSubtract: "KEY_MINUS",
       NumpadDivide: "KEY_SLASH",
     });
     return m;
