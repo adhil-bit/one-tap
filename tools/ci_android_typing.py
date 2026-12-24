@@ -149,10 +149,17 @@ def main(apk, test_apk):
     if not wait_for(lambda: "Edge" in adb("shell", "dumpsys", "accessibility")
                     or "edgeflow" in adb("shell", "dumpsys", "accessibility"), 30):
         raise SystemExit("FAIL: the accessibility service didn't start")
-    adb("shell", "am", "start", "-W", "-n", f"{TEST}/.MainActivity")
-    if not wait_for(lambda: "web_editor" in box.at and "multi" in box.at, 60):
+    def open_test_app():
+        box.focus, box.at = "", {}
+        adb("shell", "am", "force-stop", TEST)
+        box.text.clear()
+        adb("shell", "am", "start", "-W", "-n", f"{TEST}/.MainActivity")
+        ok = wait_for(lambda: "web_editor" in box.at and "multi" in box.at, 60)
+        time.sleep(3)
+        return ok
+
+    if not open_test_app() and not wait_for(lambda: "web_editor" in box.at and "multi" in box.at, 60):
         raise SystemExit(f"FAIL: the typing test app didn't come up: {box.at}")
-    time.sleep(3)
 
     # Ctrl+Alt+1 hands mouse and keyboard to the device
     kb.press("Control_L", "Alt_L", "1", gap=0.08)
@@ -175,6 +182,9 @@ def main(apk, test_apk):
         time.sleep(1.2)              # the on-screen keyboard comes up
         return True
 
+    def in_front():
+        return TEST in adb("shell", "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
+
     def expect(name, what, want, timeout=6.0):
         ok = wait_for(lambda: box.text.get(name, "") == want, timeout)
         time.sleep(0.4)              # and it must stay that way
@@ -189,10 +199,18 @@ def main(apk, test_apk):
         for _ in range(0 if ok else len(box.text.get(name, "")) + 2):
             kb.press("BackSpace")
         time.sleep(0.8)
+        if not in_front():
+            check(f"{name}: select all + Backspace stays in the app", False,
+                  adb("shell", "dumpsys window | grep mCurrentFocus"))
+            open_test_app()
+            tap(name)
         box.text[name] = ""
 
     modern = api >= 33
     for name in ("multi", "search", "password", "web_area", "web_password", "web_editor"):
+        if not in_front():
+            check(f"{name}: the app is still open", False)
+            open_test_app()
         if not tap(name):
             continue
         web, secret = name.startswith("web_"), "password" in name
@@ -268,7 +286,7 @@ def main(apk, test_apk):
             kb.press("Return")
             if api >= 30:
                 check("search: Enter starts the search",
-                      wait_for(lambda: ("search", 3) in box.actions, 4), box.actions)
+                      wait_for(lambda: ("search", 3 if modern else 0) in box.actions, 4), box.actions)
         if name == "multi" and modern:
             clear(name)
             kb.type("undo")
@@ -281,6 +299,16 @@ def main(apk, test_apk):
     if out:
         with open(out, "wb") as fh:
             subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=fh, timeout=60)
+    # Esc and Win are what the viewer's Back and Home buttons send, too. With the
+    # on-screen keyboard up the first Back only closes that.
+    for key, what in (("Escape", "Back leaves the app"), ("Super_L", "Home leaves the app")):
+        open_test_app()
+        tap("multi")
+        for _ in range(2 if key == "Escape" else 1):
+            kb.press(key)
+            time.sleep(1.5)
+        check(what, wait_for(lambda: not in_front(), 5))
+
     kb.press("Control_L", "Alt_L", "BackSpace", gap=0.08)
     check("Ctrl+Alt+Backspace brings the keyboard back", wait_for(lambda: host.remote is None))
     crash = [l for l in adb("logcat", "-d", "-b", "crash", check=False).splitlines() if "edgeflow" in l]

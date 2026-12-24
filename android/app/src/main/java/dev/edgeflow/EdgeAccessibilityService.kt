@@ -559,17 +559,43 @@ class EdgeAccessibilityService : AccessibilityService() {
 
         private fun press(ic: InputMethod.AccessibilityInputConnection, code: Int, meta: Int) {
             val t = SystemClock.uptimeMillis()
-            for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-                ic.sendKeyEvent(KeyEvent(t, t, action, code, 0, meta,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                    KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE))
-            }
+            fun send(action: Int, c: Int, m: Int) = ic.sendKeyEvent(KeyEvent(t, t, action, c, 0, m,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE))
+            // Android's own text boxes select with Shift+arrows only when they
+            // saw the Shift key itself go down, not just the flag on the arrow
+            val shift = meta and KeyEvent.META_SHIFT_ON != 0
+            if (shift) send(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, meta)
+            send(KeyEvent.ACTION_DOWN, code, meta)
+            send(KeyEvent.ACTION_UP, code, meta)
+            if (shift) send(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0)
         }
     }
 
     private fun editable(): AccessibilityNodeInfo? {
-        val f = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
-        return if (f.isEditable) f else null
+        // all windows, not only the active one: the Copy/Paste bar that pops up
+        // over selected text is a window too, and Backspace then meant "Back"
+        val f = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        if (f.isEditable) return f
+        // older web views report the whole page as focused: look for the box in it
+        pageBox?.let { if (it.refresh() && it.isFocused && it.isEditable) return it }
+        pageBox = focusedBoxIn(f)
+        return pageBox
+    }
+
+    private var pageBox: AccessibilityNodeInfo? = null
+
+    private fun focusedBoxIn(page: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(page)
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < 1500) {
+            val n = queue.removeFirst()
+            if (n.isFocused && n.isEditable) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        return null
     }
 
     private fun fieldKey(n: AccessibilityNodeInfo) = "${n.windowId}:${n.viewIdResourceName}"

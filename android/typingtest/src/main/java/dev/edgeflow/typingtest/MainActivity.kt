@@ -36,7 +36,8 @@ class MainActivity : Activity() {
             })
             setOnFocusChangeListener { _, on -> if (on) say(JSONObject().put("focus", name)) }
             setOnEditorActionListener { _, id, _ ->
-                if (id == EditorInfo.IME_NULL) return@setOnEditorActionListener false
+                // Android 11's accessibility Enter comes without the action's number
+                if (name == "multi") return@setOnEditorActionListener false
                 say(JSONObject().put("action", name).put("id", id)); true
             }
         }
