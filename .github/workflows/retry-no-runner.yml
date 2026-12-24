@@ -1,0 +1,77 @@
+name: retry-no-runner
+# GitHub is often short of macOS arm64 machines. A job that gets none within
+# 15 minutes is cancelled before its first step and the whole build turns red
+# ("The job was not acquired by Runner of type hosted"). This re-runs only
+# those jobs. Real build or test failures are never retried.
+
+on:
+  workflow_run:
+    workflows: ["desktop-builds"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: retry-no-runner-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Re-run jobs that never got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          MAX_ATTEMPTS: "8"
+          POLL_SECONDS: "60"
+        run: |
+          set -euo pipefail
+          run="repos/$REPO/actions/runs/$RUN_ID"
+
+          while true; do
+            attempt=$(gh api "$run" --jq .run_attempt)
+
+            # Jobs whose own annotation says that no machine picked them up.
+            starved=()
+            ids=$(gh api "$run/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "cancelled" or .conclusion == "failure") | .id')
+            for id in $ids; do
+              notes=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message')
+              if [[ "$notes" == *"not acquired by Runner"* ]]; then starved+=("$id"); fi
+            done
+            if [ ${#starved[@]} -eq 0 ]; then
+              echo "attempt $attempt: no job is waiting for a machine, nothing to retry"
+              exit 0
+            fi
+
+            # An old commit must not overwrite the downloads of a newer one.
+            tip=$(gh api "repos/$REPO/commits/$HEAD_BRANCH" --jq .sha 2>/dev/null || true)
+            if [ "$tip" != "$HEAD_SHA" ]; then
+              echo "$HEAD_BRANCH has moved on or is gone, not retrying an old commit"
+              exit 0
+            fi
+
+            if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+              echo "::error::Still no machine from GitHub after $attempt attempts"
+              exit 1
+            fi
+
+            echo "attempt $attempt: GitHub had no machine for job ${starved[0]}, trying again"
+            gh api -X POST "repos/$REPO/actions/jobs/${starved[0]}/rerun" --silent
+
+            while true; do
+              sleep "$POLL_SECONDS"
+              state=$(gh api "$run" --jq '"\(.run_attempt) \(.status)"' || true)
+              read -r now status <<< "$state" || true
+              if [ "${now:-0}" -gt "$attempt" ] && [ "${status:-}" = completed ]; then break; fi
+            done
+          done
