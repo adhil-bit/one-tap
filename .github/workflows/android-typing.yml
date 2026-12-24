@@ -1,0 +1,104 @@
+name: android-typing
+# Types on a virtual Android device from edgeflow on Ubuntu, and checks that the
+# text boxes contain exactly what was typed.
+
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - "edgeflow/*.py"
+      - "edgeflow/backends/x11.py"
+      - "tools/ci_android_typing.py"
+      - ".github/workflows/android-typing.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  type:
+    name: Android API ${{ matrix.api }}${{ matrix.ref && ' (before the fix)' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 34          # types through the text box's input connection
+          - api: 30          # the older way: rewrites the text
+          - api: 34
+            ref: 7d5a56f
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/checkout@v5
+        if: matrix.ref
+        with:
+          ref: 7d5a56f14bab64fea725fa7f2151e63291dcf995
+          path: before
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build the apps
+        run: |
+          gradle -p android :app:assembleDebug :typingtest:assembleDebug --no-daemon -q
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk out/edgeflow.apk
+          cp android/typingtest/build/outputs/apk/debug/typingtest-debug.apk out/
+          if [ -d before ]; then
+            gradle -p before/android :app:assembleDebug --no-daemon -q
+            cp before/android/app/build/outputs/apk/debug/app-debug.apk out/edgeflow.apk
+          fi
+
+      - name: Start a virtual tablet
+        env:
+          IMAGE: system-images;android-${{ matrix.api }};default;x86_64
+        run: |
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libx11-6 libxtst6 > /dev/null
+          python3 -m pip install --quiet --break-system-packages cryptography
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes || true) | "$SDK/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          echo no | "$SDK/avdmanager" create avd -n tab -k "$IMAGE" -d pixel_c
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd tab -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader_indirect -memory 3072 > emulator.log 2>&1 &
+          "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          for i in $(seq 1 120); do
+            [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break
+            sleep 3
+          done
+          "$ANDROID_HOME/platform-tools/adb" shell input keyevent 82
+          sleep 15
+
+      - name: Type
+        env:
+          SHOT: screen.png
+        run: |
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            python3 tools/ci_android_typing.py out/edgeflow.apk out/typingtest-debug.apk 2>&1 | tee typing.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Logs
+        if: always()
+        run: |
+          adb logcat -d > logcat.txt || true
+          tail -20 emulator.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: typing-api${{ matrix.api }}${{ matrix.ref && '-before' || '' }}
+          path: |
+            typing.log
+            logcat.txt
+            screen.png
+          if-no-files-found: warn
