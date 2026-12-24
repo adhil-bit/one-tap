@@ -139,7 +139,11 @@ jobs:
           set -e
           # a branch name is not a version: only accept X.Y.Z (from a tag)
           VERSION="$(echo "${GITHUB_REF_NAME#v}" | grep -Eo '^[0-9]+\.[0-9]+\.[0-9]+' || true)"
-          if [ -z "$VERSION" ]; then VERSION="0.1.0"; fi
+          FILE_VERSION="${VERSION:-0.1.0}"
+          # Every build needs a higher version: apt answers "already the newest
+          # version" to a same-numbered package and silently keeps the old app.
+          # The file name stays the same, the README links to it.
+          if [ -z "$VERSION" ]; then VERSION="0.1.0+${GITHUB_RUN_NUMBER}"; fi
           echo "packaging version $VERSION"
           PKG="pkg"
           rm -rf "$PKG"
@@ -179,9 +183,11 @@ jobs:
           install -m 755 packaging/linux/edgeflow-setup "$PKG/usr/lib/edgeflow/edgeflow-setup"
           install -m 755 packaging/linux/postinst "$PKG/DEBIAN/postinst"
           install -m 755 packaging/linux/prerm "$PKG/DEBIAN/prerm"
-          dpkg-deb --build --root-owner-group "$PKG" "dist/edgeflow_${VERSION}_amd64.deb"
-          dpkg-deb --extract "dist/edgeflow_${VERSION}_amd64.deb" /tmp/verify
+          dpkg-deb --build --root-owner-group "$PKG" "dist/edgeflow_${FILE_VERSION}_amd64.deb"
+          dpkg-deb --extract "dist/edgeflow_${FILE_VERSION}_amd64.deb" /tmp/verify
           /tmp/verify/usr/local/bin/edgeflow --help > /dev/null
+          # an installed 0.1.0 must be replaced by this build
+          dpkg --compare-versions "$(dpkg-deb -f "dist/edgeflow_${FILE_VERSION}_amd64.deb" Version)" gt 0.1.0
           echo "deb verified: $(ls -l dist/*.deb)"
 
       - name: Publish direct downloads (rolling latest)
