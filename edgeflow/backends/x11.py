@@ -46,10 +46,24 @@ KEYSYM_OF_KEY = {
     "KEY_HOME": "Home", "KEY_END": "End", "KEY_PAGEUP": "Prior",
     "KEY_PAGEDOWN": "Next", "KEY_INSERT": "Insert", "KEY_DELETE": "Delete",
     "KEY_SYSRQ": "Print",
+    "KEY_KPPLUS": "KP_Add", "KEY_KPASTERISK": "KP_Multiply",
 }
 for _i in range(1, 13):
     KEYSYM_OF_KEY[f"KEY_F{_i}"] = f"F{_i}"
 KEY_OF_KEYSYM = {v: k for k, v in KEYSYM_OF_KEY.items()}
+# Keys that are only read, never injected: the numpad (digits with Num Lock on,
+# arrows and friends with it off) and Right Alt, which is Alt_R on layouts
+# without a third level such as plain US.
+KEY_OF_KEYSYM.update({f"KP_{_i}": f"KEY_{_i}" for _i in range(10)})
+KEY_OF_KEYSYM.update({
+    "KP_Enter": "KEY_ENTER", "KP_Decimal": "KEY_DOT", "KP_Separator": "KEY_COMMA",
+    "KP_Subtract": "KEY_MINUS", "KP_Divide": "KEY_SLASH", "KP_Equal": "KEY_EQUAL",
+    "KP_Home": "KEY_HOME", "KP_End": "KEY_END", "KP_Prior": "KEY_PAGEUP",
+    "KP_Next": "KEY_PAGEDOWN", "KP_Page_Up": "KEY_PAGEUP", "KP_Page_Down": "KEY_PAGEDOWN",
+    "KP_Up": "KEY_UP", "KP_Down": "KEY_DOWN", "KP_Left": "KEY_LEFT",
+    "KP_Right": "KEY_RIGHT", "KP_Insert": "KEY_INSERT", "KP_Delete": "KEY_DELETE",
+    "Alt_R": "KEY_RIGHTALT",
+})
 
 
 class _XKeyEvent(ctypes.Structure):
@@ -493,7 +507,16 @@ class X11Backend(InputBackend):
         cx, cy = w // 2, h // 2
         last = self.pointer()
         syncing = False          # dropping motion queued before our last re-centre
+        next_try = 0.0
         while not stop.is_set():
+            if not self._grabbing and time.monotonic() >= next_try:
+                # Refused while another grab is active - our own Ctrl+Alt+1
+                # shortcut until its keys are let go, or a desktop menu. Without
+                # another try the mouse is on the device but typing stays here.
+                next_try = time.monotonic() + 0.03
+                self._grabbing = self.xlib.XGrabKeyboard(
+                    self.dpy, self.root, False, self.GrabModeAsync,
+                    self.GrabModeAsync, 0) == 0
             try:
                 if not self.xlib.XPending(self.dpy):
                     time.sleep(0.002)
@@ -536,7 +559,7 @@ class X11Backend(InputBackend):
                 else:
                     self._cb(E.button(code, t == ButtonPress), last[0], last[1], 0, 0)
             elif t in (KeyPress, KeyRelease):
-                name = self._key_name(ev.key.keycode)
+                name = self._key_name(ev.key.keycode, ev.key.state)
                 if name and self._cb:
                     self._cb(E.key(name, t == KeyPress), last[0], last[1], 0, 0)
 
@@ -555,16 +578,25 @@ class X11Backend(InputBackend):
                 continue
             if time.monotonic() < self._suppress_until:
                 continue
-            name = self._key_name(ev.key.keycode)
+            name = self._key_name(ev.key.keycode, ev.key.state)
             if not name or not self._cb:
                 continue
             x, y = self.pointer()
             self._cb(E.key(name, ev.type == KeyPress), x, y, 0, 0)
 
-    def _key_name(self, keycode: int) -> str | None:
+    def _key_name(self, keycode: int, state: int = 0) -> str | None:
         if not hasattr(self.xlib, "XkbKeycodeToKeysym"):
             return None
-        ks = self.xlib.XkbKeycodeToKeysym(self.dpy, keycode, 0, 0)
+        if state & Mod2Mask:             # Num Lock: the numpad's digits
+            name = self._keysym_key(keycode, 1)
+            if name and name[1].startswith("KP_"):
+                return name[0]
+        name = self._keysym_key(keycode, 0)
+        return name[0] if name else None
+
+    def _keysym_key(self, keycode: int, level: int) -> tuple[str, str] | None:
+        """(our key name, X keysym name) of a key at a shift level."""
+        ks = self.xlib.XkbKeycodeToKeysym(self.dpy, keycode, 0, level)
         if not ks:
             return None
         self.xlib.XKeysymToString.restype = c_char_p
@@ -572,7 +604,9 @@ class X11Backend(InputBackend):
         s = self.xlib.XKeysymToString(ks)
         if not s:
             return None
-        return KEY_OF_KEYSYM.get(s.decode())
+        sym = s.decode()
+        key = KEY_OF_KEYSYM.get(sym)
+        return (key, sym) if key else None
 
     def stop_capture(self) -> None:
         self._stop.set()

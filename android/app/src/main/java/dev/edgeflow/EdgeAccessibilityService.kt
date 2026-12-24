@@ -2,6 +2,8 @@ package dev.edgeflow
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.InputMethod
+import android.annotation.TargetApi
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -16,12 +18,16 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.provider.Settings
 import android.view.Display
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import java.io.ByteArrayOutputStream
@@ -45,6 +51,7 @@ import org.json.JSONObject
  *      Esc back, Win home, Alt+Tab recents, Alt+Up/Down volume,
  *      Alt+Shift+Up/Down brightness, PrintScreen screenshot to the PC,
  *      Ctrl+A/C/X/V, Ctrl/Shift+Insert, Shift+Delete
+ *    (Android 13+: every other combination the app itself knows, e.g. Ctrl+Z)
  */
 class EdgeAccessibilityService : AccessibilityService() {
 
@@ -207,6 +214,7 @@ class EdgeAccessibilityService : AccessibilityService() {
     private val flushTyping = Runnable { flushTypingNow() }
 
     private fun queueTyping(s: String) {
+        if (typing.isEmpty() && Build.VERSION.SDK_INT >= 33 && Keyboard33.type(this, s)) return
         typing.append(s)
         main.removeCallbacks(flushTyping)
         main.postDelayed(flushTyping, 25)
@@ -217,7 +225,13 @@ class EdgeAccessibilityService : AccessibilityService() {
         if (typing.isEmpty()) return
         val s = typing.toString()
         typing.setLength(0)
-        val n = editable() ?: return
+        if (Build.VERSION.SDK_INT >= 33 && Keyboard33.type(this, s)) return
+        val n = editable()
+        if (n == null) {
+            // no text box: Space pages down, as in a browser
+            if (s == " ") swipeAt(cursorX, screenHeight() * 0.8f, 0f, -screenHeight() * 0.55f, 200L)
+            return
+        }
         val parts = s.split("\n")
         parts.forEachIndexed { i, part ->
             if (part.isNotEmpty()) insert(n, part)
@@ -362,7 +376,10 @@ class EdgeAccessibilityService : AccessibilityService() {
             held.remove(k)
             return
         }
-        held.add(k)
+        val again = !held.add(k)
+        // a held key repeats: letters should, but Caps Lock must not flip back
+        // and forth, nor Esc/Win go back or home many times
+        if (again && k in NO_REPEAT) return
         if (k.endsWith("CTRL") || k.endsWith("ALT") || k.endsWith("SHIFT")) return
         // plain letters and symbols join the typing burst; any other key first
         // puts in what was typed before it, so the order stays right
@@ -387,6 +404,8 @@ class EdgeAccessibilityService : AccessibilityService() {
                 volume(k == "KEY_UP"); return }
         }
 
+        if (Build.VERSION.SDK_INT >= 33 && Keyboard33.key(this, k, ctrl, alt, shift, capsLock)) return
+
         val field = editable()
         if (field == null) {
             when (k) {
@@ -394,7 +413,7 @@ class EdgeAccessibilityService : AccessibilityService() {
                 "KEY_UP" -> swipeAt(cursorX, cursorY, 0f, dp(120f), 140L)
                 "KEY_DOWN" -> swipeAt(cursorX, cursorY, 0f, -dp(120f), 140L)
                 "KEY_PAGEUP" -> swipeAt(cursorX, screenHeight() * 0.25f, 0f, screenHeight() * 0.55f, 200L)
-                "KEY_PAGEDOWN", "KEY_SPACE" ->
+                "KEY_PAGEDOWN" ->
                     swipeAt(cursorX, screenHeight() * 0.8f, 0f, -screenHeight() * 0.55f, 200L)
                 "KEY_ENTER" -> stroke(listOf(floatArrayOf(cursorX, cursorY)), 1L)
             }
@@ -449,7 +468,104 @@ class EdgeAccessibilityService : AccessibilityService() {
         "KEY_APOSTROPHE" to ("'" to "\""), "KEY_GRAVE" to ("`" to "~"),
         "KEY_COMMA" to ("," to "<"), "KEY_DOT" to ("." to ">"), "KEY_SLASH" to ("/" to "?"),
         "KEY_SPACE" to (" " to " "),
+        "KEY_KPPLUS" to ("+" to "+"), "KEY_KPASTERISK" to ("*" to "*"),
     )
+    private val NO_REPEAT = setOf("KEY_CAPSLOCK", "KEY_ESC", "KEY_LEFTMETA", "KEY_RIGHTMETA", "KEY_SYSRQ")
+
+    /**
+     * Android 13+: type through the text box's own input connection, the way
+     * an on-screen keyboard does. Rewriting the whole text (the older way,
+     * below) fails or loses letters in browsers, Google Docs, terminals and
+     * password boxes, and can't do Shift+arrows or Ctrl+Z.
+     * Each call returns false when no text box is open, so the older way runs.
+     */
+    @TargetApi(33)
+    private object Keyboard33 {
+        private val CODES = mapOf(
+            "KEY_BACKSPACE" to KeyEvent.KEYCODE_DEL, "KEY_DELETE" to KeyEvent.KEYCODE_FORWARD_DEL,
+            "KEY_LEFT" to KeyEvent.KEYCODE_DPAD_LEFT, "KEY_RIGHT" to KeyEvent.KEYCODE_DPAD_RIGHT,
+            "KEY_UP" to KeyEvent.KEYCODE_DPAD_UP, "KEY_DOWN" to KeyEvent.KEYCODE_DPAD_DOWN,
+            "KEY_HOME" to KeyEvent.KEYCODE_MOVE_HOME, "KEY_END" to KeyEvent.KEYCODE_MOVE_END,
+            "KEY_PAGEUP" to KeyEvent.KEYCODE_PAGE_UP, "KEY_PAGEDOWN" to KeyEvent.KEYCODE_PAGE_DOWN,
+            "KEY_INSERT" to KeyEvent.KEYCODE_INSERT, "KEY_TAB" to KeyEvent.KEYCODE_TAB,
+            "KEY_ENTER" to KeyEvent.KEYCODE_ENTER, "KEY_SPACE" to KeyEvent.KEYCODE_SPACE,
+            "KEY_MINUS" to KeyEvent.KEYCODE_MINUS, "KEY_EQUAL" to KeyEvent.KEYCODE_EQUALS,
+            "KEY_LEFTBRACE" to KeyEvent.KEYCODE_LEFT_BRACKET,
+            "KEY_RIGHTBRACE" to KeyEvent.KEYCODE_RIGHT_BRACKET,
+            "KEY_BACKSLASH" to KeyEvent.KEYCODE_BACKSLASH, "KEY_SEMICOLON" to KeyEvent.KEYCODE_SEMICOLON,
+            "KEY_APOSTROPHE" to KeyEvent.KEYCODE_APOSTROPHE, "KEY_GRAVE" to KeyEvent.KEYCODE_GRAVE,
+            "KEY_COMMA" to KeyEvent.KEYCODE_COMMA, "KEY_DOT" to KeyEvent.KEYCODE_PERIOD,
+            "KEY_SLASH" to KeyEvent.KEYCODE_SLASH,
+        )
+
+        private fun code(k: String): Int? {
+            CODES[k]?.let { return it }
+            val rest = k.removePrefix("KEY_")
+            if (rest.length == 1 && rest[0] in 'A'..'Z') return KeyEvent.KEYCODE_A + (rest[0] - 'A')
+            if (rest.length == 1 && rest[0] in '0'..'9') return KeyEvent.KEYCODE_0 + (rest[0] - '0')
+            val f = if (rest.startsWith("F")) rest.substring(1).toIntOrNull() else null
+            return if (f != null && f in 1..12) KeyEvent.KEYCODE_F1 + f - 1 else null
+        }
+
+        private fun connection(svc: EdgeAccessibilityService): InputMethod.AccessibilityInputConnection? {
+            val im = svc.inputMethod ?: return null
+            return if (im.currentInputStarted) im.currentInputConnection else null
+        }
+
+        fun type(svc: EdgeAccessibilityService, s: String): Boolean {
+            val ic = connection(svc) ?: return false
+            val info = svc.inputMethod?.currentInputEditorInfo
+            if (info != null && info.inputType == InputType.TYPE_NULL) {
+                // terminals and the like take keys, not text
+                val evs = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(s.toCharArray())
+                if (evs != null) { evs.forEach { ic.sendKeyEvent(it) }; return true }
+            }
+            val lines = s.split("\n")
+            lines.forEachIndexed { i, line ->
+                if (line.isNotEmpty()) ic.commitText(line, 1, null)
+                if (i < lines.size - 1) enter(ic, info)
+            }
+            return true
+        }
+
+        fun key(svc: EdgeAccessibilityService, k: String, ctrl: Boolean, alt: Boolean,
+                shift: Boolean, caps: Boolean): Boolean {
+            val ic = connection(svc) ?: return false
+            if (k == "KEY_ENTER" && !ctrl && !alt && !shift) {
+                enter(ic, svc.inputMethod?.currentInputEditorInfo)
+                return true
+            }
+            val c = code(k) ?: return false
+            var meta = 0
+            if (ctrl) meta = meta or KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+            if (alt) meta = meta or KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            if (shift) meta = meta or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+            if (caps) meta = meta or KeyEvent.META_CAPS_LOCK_ON
+            press(ic, c, meta)
+            return true
+        }
+
+        /** "Search"/"Go"/"Send" where the box offers it, else a new line. */
+        private fun enter(ic: InputMethod.AccessibilityInputConnection, info: EditorInfo?) {
+            val opts = info?.imeOptions ?: 0
+            val action = opts and EditorInfo.IME_MASK_ACTION
+            if (opts and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0 &&
+                action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+                ic.performEditorAction(action)
+            } else {
+                press(ic, KeyEvent.KEYCODE_ENTER, 0)
+            }
+        }
+
+        private fun press(ic: InputMethod.AccessibilityInputConnection, code: Int, meta: Int) {
+            val t = SystemClock.uptimeMillis()
+            for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                ic.sendKeyEvent(KeyEvent(t, t, action, code, 0, meta,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE))
+            }
+        }
+    }
 
     private fun editable(): AccessibilityNodeInfo? {
         val f = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
@@ -521,8 +637,11 @@ class EdgeAccessibilityService : AccessibilityService() {
     private fun moveCaret(n: AccessibilityNodeInfo, by: Int, extend: Boolean) {
         val t = currentText(n)
         var s = n.textSelectionStart; var e = n.textSelectionEnd
+        // right after typing the node still reports the old place
+        recent(n)?.let { s = it.caret; e = it.caret }
         if (s < 0 || e < 0) { s = t.length; e = t.length }
         val ne = (e + by).coerceIn(0, t.length)
+        if (!extend) wrote = wrote?.copy(caret = ne)
         select(n, if (extend) s else ne, ne)
     }
 

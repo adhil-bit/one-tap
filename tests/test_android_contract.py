@@ -94,6 +94,16 @@ class TestAndroidContract(unittest.TestCase):
         self.assertEqual(sorted(n for n in names if n not in E.KNOWN_KEYS), [])
 
 
+    def test_android_types_every_symbol_key_the_pc_sends(self):
+        src = kotlin("EdgeAccessibilityService.kt")
+        for k in ("MINUS", "EQUAL", "LEFTBRACE", "RIGHTBRACE", "BACKSLASH", "SEMICOLON",
+                  "APOSTROPHE", "GRAVE", "COMMA", "DOT", "SLASH", "SPACE", "KPPLUS", "KPASTERISK"):
+            self.assertIn(f"KEY_{k}", E.KNOWN_KEYS)
+            self.assertIn(f'"KEY_{k}" to ("', src)
+        with open(os.path.join(ROOT, "android", "app", "src", "main", "res", "xml",
+                               "accessibility_service_config.xml"), encoding="utf-8") as fh:
+            self.assertIn("flagInputMethodEditor", fh.read())   # typing on Android 13+
+
     def test_app_keeps_the_two_flows_apart(self):
         """Mouse & keyboard and Remote screen are separate tabs, each with its
         own colour; the welcome page explains both."""

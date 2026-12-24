@@ -63,8 +63,12 @@ VK = {
     "KEY_DELETE": 0x2E, "KEY_HOME": 0x24, "KEY_END": 0x23, "KEY_PAGEUP": 0x21,
     "KEY_PAGEDOWN": 0x22, "KEY_UP": 0x26, "KEY_DOWN": 0x28, "KEY_LEFT": 0x25,
     "KEY_RIGHT": 0x27, "KEY_SYSRQ": 0x2C,
+    "KEY_KPASTERISK": 0x6A, "KEY_KPPLUS": 0x6B,
 }
 VK_TO_KEY = {v: k for k, v in VK.items()}
+# numpad with Num Lock on (with it off Windows reports the arrow keys itself)
+VK_TO_KEY.update({0x60 + n: f"KEY_{n}" for n in range(10)})
+VK_TO_KEY.update({0x6D: "KEY_MINUS", 0x6E: "KEY_DOT", 0x6F: "KEY_SLASH"})
 
 
 class MOUSEINPUT(ctypes.Structure):
@@ -233,6 +237,8 @@ class WindowsBackend(InputBackend):
                     return 1 if self._swallow else 0
             return user32.CallNextHookEx(0, n_code, w_param, l_param)
 
+        here: set[int] = set()      # keys whose press this PC has seen
+
         def key_proc(n_code, w_param, l_param):
             if n_code >= 0 and self._cb:
                 info = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
@@ -244,6 +250,14 @@ class WindowsBackend(InputBackend):
                             x, y = self.pointer()
                             self._cb(E.key(name, msg in (WM_KEYDOWN, WM_SYSKEYDOWN)),
                                      x, y, 0, 0)
+                    if msg in (WM_KEYUP, WM_SYSKEYUP):
+                        # Pressed here, let go on the device (Ctrl+Alt+1): this
+                        # PC must see the release or Ctrl/Alt stays stuck.
+                        if info.vkCode in here:
+                            here.discard(info.vkCode)
+                            return 0
+                    elif not self._swallow:
+                        here.add(info.vkCode)
                     return 1 if self._swallow else 0
             return user32.CallNextHookEx(0, n_code, w_param, l_param)
 
