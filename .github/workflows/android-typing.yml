@@ -60,7 +60,11 @@ jobs:
       - name: Start a virtual tablet
         env:
           IMAGE: system-images;android-${{ matrix.api }};default;x86_64
+          # avdmanager and the emulator disagree on the default place
+          ANDROID_AVD_HOME: ${{ github.workspace }}/avd
+        timeout-minutes: 12
         run: |
+          mkdir -p "$ANDROID_AVD_HOME"
           sudo chmod 666 /dev/kvm
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb libx11-6 libxtst6 > /dev/null
@@ -71,12 +75,15 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           nohup "$ANDROID_HOME/emulator/emulator" -avd tab -no-window -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader_indirect -memory 3072 > emulator.log 2>&1 &
-          "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          ADB="$ANDROID_HOME/platform-tools/adb"
           for i in $(seq 1 120); do
-            [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break
+            [ "$(timeout 10 "$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+            if ! pgrep -f "avd tab" > /dev/null || [ "$i" = 120 ]; then
+              echo "::error::the virtual device did not start"; cat emulator.log; exit 1
+            fi
             sleep 3
           done
-          "$ANDROID_HOME/platform-tools/adb" shell input keyevent 82
+          "$ADB" shell input keyevent 82
           sleep 15
 
       - name: Type
