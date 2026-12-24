@@ -44,6 +44,10 @@ https://github.com/adhil-bit/one-tap/releases/download/latest/edgeflow_0.1.0_amd
   After that, every new build installs over the old one.
 - **Ubuntu/Debian**: `sudo apt install ./edgeflow_0.1.0_amd64.deb`, then start
   "edgeflow" from the app menu (or run `edgeflow host`).
+  To update, download it again, run the same command, then quit edgeflow and
+  open it again. Builds before 24 December 2026 all had the same version number,
+  so `apt` kept the old one: update those once with
+  `sudo dpkg -i ./edgeflow_0.1.0_amd64.deb`.
 - **Windows**: run `edgeflow-setup.exe` (SmartScreen: *More info -> Run
   anyway*). It adds edgeflow to the Start menu and opens the firewall for it.
 - **Any OS from source**: `./bin/edgeflow info`
