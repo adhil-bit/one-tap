@@ -211,6 +211,7 @@ class EdgeAccessibilityService : AccessibilityService() {
     fun typeText(s: String) = main.post { queueTyping(s) }
 
     private val typing = StringBuilder()
+    private var typingTries = 0
     private val flushTyping = Runnable { flushTypingNow() }
 
     private fun queueTyping(s: String) {
@@ -227,6 +228,16 @@ class EdgeAccessibilityService : AccessibilityService() {
         typing.setLength(0)
         if (Build.VERSION.SDK_INT >= 33 && Keyboard33.type(this, s)) return
         val n = editable()
+        if (n == null && s != " " && typingTries < 10 &&
+            findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null) {
+            // a web page needs a moment before it shows its boxes to us the
+            // first time: keep the letters and try again
+            typingTries++
+            typing.append(s)
+            main.postDelayed(flushTyping, 200)
+            return
+        }
+        typingTries = 0
         if (n == null) {
             // no text box: Space pages down, as in a browser
             if (s == " ") swipeAt(cursorX, screenHeight() * 0.8f, 0f, -screenHeight() * 0.55f, 200L)
@@ -409,7 +420,8 @@ class EdgeAccessibilityService : AccessibilityService() {
         val field = editable()
         if (field == null) {
             when (k) {
-                "KEY_BACKSPACE" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                // never while letters still wait for their box: it's a correction
+                "KEY_BACKSPACE" -> if (typing.isEmpty()) performGlobalAction(GLOBAL_ACTION_BACK)
                 "KEY_UP" -> swipeAt(cursorX, cursorY, 0f, dp(120f), 140L)
                 "KEY_DOWN" -> swipeAt(cursorX, cursorY, 0f, -dp(120f), 140L)
                 "KEY_PAGEUP" -> swipeAt(cursorX, screenHeight() * 0.25f, 0f, screenHeight() * 0.55f, 200L)

@@ -208,6 +208,11 @@ def main(apk, test_apk):
 
     modern = api >= 33
     for name in ("multi", "search", "password", "web_area", "web_password", "web_editor"):
+        if name == "web_editor" and not modern:
+            # rich-text page boxes (contenteditable) of the 2020 web view in this
+            # image take no text from accessibility services; no other way in
+            print("SKIP web_editor: not possible before Android 13 with an old web view")
+            continue
         if not in_front():
             check(f"{name}: the app is still open", False)
             open_test_app()

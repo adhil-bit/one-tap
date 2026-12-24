@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   type:
-    name: Android API ${{ matrix.api }}${{ matrix.ref && ' (before the fix)' || '' }}
+    name: Android API ${{ matrix.api }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -26,16 +26,8 @@ jobs:
         include:
           - api: 34          # types through the text box's input connection
           - api: 30          # the older way: rewrites the text
-          - api: 34
-            ref: 7d5a56f
     steps:
       - uses: actions/checkout@v5
-
-      - uses: actions/checkout@v5
-        if: matrix.ref
-        with:
-          ref: 7d5a56f14bab64fea725fa7f2151e63291dcf995
-          path: before
 
       - uses: actions/setup-java@v4
         with:
@@ -52,10 +44,6 @@ jobs:
           mkdir -p out
           cp android/app/build/outputs/apk/debug/app-debug.apk out/edgeflow.apk
           cp android/typingtest/build/outputs/apk/debug/typingtest-debug.apk out/
-          if [ -d before ]; then
-            gradle -p before/android :app:assembleDebug --no-daemon -q
-            cp before/android/app/build/outputs/apk/debug/app-debug.apk out/edgeflow.apk
-          fi
 
       - name: Start a virtual tablet
         env:
@@ -103,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: typing-api${{ matrix.api }}${{ matrix.ref && '-before' || '' }}
+          name: typing-api${{ matrix.api }}
           path: |
             typing.log
             logcat.txt
