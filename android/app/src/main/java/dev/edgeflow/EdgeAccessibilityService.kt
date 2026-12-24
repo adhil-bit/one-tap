@@ -211,6 +211,7 @@ class EdgeAccessibilityService : AccessibilityService() {
     fun typeText(s: String) = main.post { queueTyping(s) }
 
     private val typing = StringBuilder()
+    private var typingTries = 0
     private val flushTyping = Runnable { flushTypingNow() }
 
     private fun queueTyping(s: String) {
@@ -227,6 +228,16 @@ class EdgeAccessibilityService : AccessibilityService() {
         typing.setLength(0)
         if (Build.VERSION.SDK_INT >= 33 && Keyboard33.type(this, s)) return
         val n = editable()
+        if (n == null && s != " " && typingTries < 10 &&
+            findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null) {
+            // a web page needs a moment before it shows its boxes to us the
+            // first time: keep the letters and try again
+            typingTries++
+            typing.append(s)
+            main.postDelayed(flushTyping, 200)
+            return
+        }
+        typingTries = 0
         if (n == null) {
             // no text box: Space pages down, as in a browser
             if (s == " ") swipeAt(cursorX, screenHeight() * 0.8f, 0f, -screenHeight() * 0.55f, 200L)
@@ -409,7 +420,8 @@ class EdgeAccessibilityService : AccessibilityService() {
         val field = editable()
         if (field == null) {
             when (k) {
-                "KEY_BACKSPACE" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                // never while letters still wait for their box: it's a correction
+                "KEY_BACKSPACE" -> if (typing.isEmpty()) performGlobalAction(GLOBAL_ACTION_BACK)
                 "KEY_UP" -> swipeAt(cursorX, cursorY, 0f, dp(120f), 140L)
                 "KEY_DOWN" -> swipeAt(cursorX, cursorY, 0f, -dp(120f), 140L)
                 "KEY_PAGEUP" -> swipeAt(cursorX, screenHeight() * 0.25f, 0f, screenHeight() * 0.55f, 200L)
@@ -559,17 +571,43 @@ class EdgeAccessibilityService : AccessibilityService() {
 
         private fun press(ic: InputMethod.AccessibilityInputConnection, code: Int, meta: Int) {
             val t = SystemClock.uptimeMillis()
-            for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-                ic.sendKeyEvent(KeyEvent(t, t, action, code, 0, meta,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                    KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE))
-            }
+            fun send(action: Int, c: Int, m: Int) = ic.sendKeyEvent(KeyEvent(t, t, action, c, 0, m,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE))
+            // Android's own text boxes select with Shift+arrows only when they
+            // saw the Shift key itself go down, not just the flag on the arrow
+            val shift = meta and KeyEvent.META_SHIFT_ON != 0
+            if (shift) send(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, meta)
+            send(KeyEvent.ACTION_DOWN, code, meta)
+            send(KeyEvent.ACTION_UP, code, meta)
+            if (shift) send(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0)
         }
     }
 
     private fun editable(): AccessibilityNodeInfo? {
-        val f = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
-        return if (f.isEditable) f else null
+        // all windows, not only the active one: the Copy/Paste bar that pops up
+        // over selected text is a window too, and Backspace then meant "Back"
+        val f = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        if (f.isEditable) return f
+        // older web views report the whole page as focused: look for the box in it
+        pageBox?.let { if (it.refresh() && it.isFocused && it.isEditable) return it }
+        pageBox = focusedBoxIn(f)
+        return pageBox
+    }
+
+    private var pageBox: AccessibilityNodeInfo? = null
+
+    private fun focusedBoxIn(page: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(page)
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < 1500) {
+            val n = queue.removeFirst()
+            if (n.isFocused && n.isEditable) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        return null
     }
 
     private fun fieldKey(n: AccessibilityNodeInfo) = "${n.windowId}:${n.viewIdResourceName}"
