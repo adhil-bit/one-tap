@@ -384,6 +384,33 @@ The two rules that make it feel native:
 - The host accepts a peer only after a correct HMAC proof, and the code is
   rotatable with `edgeflow code --new`.
 
+## Premium features and license keys
+
+These need a premium license key (`PAID_FEATURES_LOCKED` in `edgeflow/pricing.py`
+and Android's `Pricing.kt`; set both to false to make them free):
+
+- **File transfer** both ways (drop zone, Send files, Android share menu)
+- **Reply from PC** to phone notifications
+- **QR pairing** (typing the address and code stays free)
+- **Phone as webcam**: on the phone, Settings > Premium > Phone as webcam. On Linux
+  the PC turns it into a camera named "edgeflow" (Settings > Premium > Virtual
+  camera; one-time setup: `sudo apt install v4l2loopback-dkms ffmpeg && sudo modprobe
+  v4l2loopback exclusive_caps=1 card_label=edgeflow`). On Windows and macOS open
+  Camera window and capture it in OBS (Window Capture, then Start Virtual Camera).
+
+Keys work offline, with no server and no login. The owner makes them:
+
+```
+python tools/license_tool.py genkey     # once: private key in ~/.edgeflow-license/, public key into the apps
+python tools/license_tool.py issue      # one premium key per buyer, e.g. EF1-...
+python tools/license_tool.py check EF1-...
+```
+
+Rebuild and release after `genkey`. Keep `~/.edgeflow-license/private.pem` backed up and
+private: anyone holding it can make keys. A buyer pastes the key in Settings > Premium on
+the PC or the phone; paired devices share it.
+
 ## License
 
-MIT.
+Proprietary. Free to use: no login, no account, nothing to pay.
+The source code is not licensed for redistribution.

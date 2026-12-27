@@ -108,6 +108,11 @@ class TestAgentLoop(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.phone_be.clip == b"copied on the desktop"))
 
     def test_file_transfer(self):
+        from unittest import mock
+        from edgeflow import pricing
+        unlock = mock.patch.object(pricing, "PAID_FEATURES_LOCKED", False)   # premium feature
+        unlock.start()
+        self.addCleanup(unlock.stop)
         path = os.path.join(self.tmp, "note.txt")
         payload = b"hello from the host\n" * 5000
         with open(path, "wb") as fh:

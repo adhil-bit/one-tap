@@ -38,7 +38,8 @@ class NotifyListener : NotificationListenerService() {
         }
 
         /** Reply typed on the PC. */
-        fun reply(key: String, text: String) {
+        fun reply(ctx: Context, key: String, text: String) {
+            if (!Pricing.has(ctx, "reply")) return
             val svc = instance ?: return
             val action = synchronized(replyActions) { replyActions[key] } ?: run {
                 LinkService.instance?.note("That notification can't be answered any more")
@@ -90,6 +91,6 @@ class NotifyListener : NotificationListenerService() {
         }.getOrDefault(sbn.packageName)
         link.sendNotification(JSONObject()
             .put("app", app).put("title", title).put("text", text.take(500))
-            .put("key", sbn.key).put("reply", reply != null))
+            .put("key", sbn.key).put("reply", reply != null && Pricing.has(this, "reply")))
     }
 }

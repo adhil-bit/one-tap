@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "One mouse, keyboard, clipboard and speakers across all your devices. No account."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = { text = "Proprietary" }
 dependencies = ["cryptography>=41", "pillow>=9.2"]
 
 [project.scripts]

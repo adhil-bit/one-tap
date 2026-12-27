@@ -14,7 +14,7 @@ import queue
 import socket
 import threading
 
-from . import config, protocol
+from . import config, pricing, protocol
 from .util import add_listener, remove_listener
 
 PORT_IN_USE = {errno.EADDRINUSE, 10048}   # 10048 = WSAEADDRINUSE on Windows
@@ -773,6 +773,10 @@ def run() -> int:
         qr_box.pack(side="right", anchor="n")
         qr_canvas.delete("all")
         _round_rect(qr_canvas, 0, 0, 148, 148, 14, fill="white", outline=LINE)
+        if not pricing.has("qr_pair"):        # premium: show a lock in place of the code
+            qr_canvas.create_text(74, 62, text="QR pairing", font=F["body"], fill=TEXT)
+            qr_canvas.create_text(74, 88, text="Premium", font=F["small"], fill=MUTED)
+            return
         n = len(m)
         cell = max(2, 124 // n)
         off = (148 - cell * n) // 2
@@ -1164,6 +1168,127 @@ def run() -> int:
              "links (remote screen)", "Set up", lambda: relay_dialog())
     help_row("Activity log", "What happened, for troubleshooting", "Show",
              lambda: toggle_activity())
+
+    # Paid plans: hidden until edgeflow.pricing.PRICING_ENABLED is switched on.
+    plans = pricing.visible_plans()
+    if plans:
+        label(hc, "Plans", "h2").pack(anchor="w", pady=(14, 6))
+        for plan in plans:
+            help_row(plan.name, pricing.price_label(plan), "Coming soon", None)
+
+    # ---- Premium: license key and the phone camera ------------------------------
+    label(hc, "Premium", "h2").pack(anchor="w", pady=(14, 4))
+    prem_status = autowrap(label(hc, "", "small", MUTED), 120)
+    prem_status.pack(anchor="w", fill="x")
+    key_row = tk.Frame(hc, background=CARD)
+    key_var = tk.StringVar()
+    entry(key_row, key_var, width=26).pack(side="left", fill="x", expand=True)
+
+    def render_premium() -> None:
+        info = pricing.license_info()
+        names = ", ".join(pricing.FEATURE_NAMES.values())
+        if not pricing.PAID_FEATURES_LOCKED:
+            prem_status.configure(text=f"Included: {names}.")
+            key_row.pack_forget()
+        elif info:
+            prem_status.configure(text=f"Premium is active on this PC: {names}.", foreground=GOOD)
+            key_row.pack_forget()
+        else:
+            prem_status.configure(text=f"Paste your license key to unlock {names}.",
+                                  foreground=MUTED)
+            key_row.pack(fill="x", pady=(6, 0), after=prem_status)
+        draw_qr()
+
+    def unlock() -> None:
+        if pricing.set_license(key_var.get()):
+            key_var.set("")
+            if session.agent is not None:
+                session.agent.share_license()
+            append_log("premium license accepted")
+        else:
+            messagebox.showwarning("edgeflow", "That license key isn't valid. Check that you "
+                                   "pasted all of it, starting with EF1-.")
+        render_premium()
+
+    Pill(key_row, "Unlock", unlock, kind="primary", width=96, height=38).pack(side="left", padx=(8, 0))
+
+    cam_row = tk.Frame(hc, background=CARD)
+    cam_row.pack(fill="x", pady=(10, 0))
+    cam_text = tk.Frame(cam_row, background=CARD)
+    cam_text.pack(side="left", fill="x", expand=True)
+    label(cam_text, "Phone as webcam", "small").pack(anchor="w")
+    cam_status = autowrap(label(cam_text, "Open edgeflow on the phone, then Webcam.", "small", MUTED), 140)
+    cam_status.pack(anchor="w", fill="x")
+    cam_links = tk.Frame(cam_row, background=CARD)
+    cam_links.pack(side="right", anchor="n")
+    cam_win: dict = {"top": None, "label": None, "photo": None}
+
+    def open_camera_window() -> None:
+        if not pricing.has("webcam"):
+            messagebox.showinfo("edgeflow", pricing.locked_note("webcam"))
+            return
+        if cam_win["top"] is not None and cam_win["top"].winfo_exists():
+            cam_win["top"].lift()
+            return
+        top = tk.Toplevel(root)
+        top.title("edgeflow - Phone camera")
+        top.configure(background="#000000")
+        lab = tk.Label(top, background="#000000", foreground="#FFFFFF",
+                       text="Waiting for the phone camera...", width=64, height=20)
+        lab.pack(fill="both", expand=True)
+        cam_win.update(top=top, label=lab)
+
+    def toggle_virtual() -> None:
+        if not pricing.has("webcam"):
+            messagebox.showinfo("edgeflow", pricing.locked_note("webcam"))
+            return
+        if session.agent is None:
+            messagebox.showinfo("edgeflow", "Start sharing first, then connect the phone.")
+            return
+        cam = session.agent.webcam
+        if cam.status()["virtual"]:
+            cam.stop_virtual()
+            append_log("virtual camera off")
+        else:
+            ok, msg = cam.start_virtual()
+            append_log(msg)
+            if not ok:
+                messagebox.showinfo("edgeflow", msg)
+
+    link(cam_links, "Camera window", open_camera_window).pack(anchor="e")
+    link(cam_links, "Virtual camera", toggle_virtual).pack(anchor="e")
+
+    prem_seen = {"on": None}
+
+    def render_camera() -> None:
+        on = bool(pricing.license_info())
+        if on != prem_seen["on"]:            # a key pasted here or shared by the phone
+            prem_seen["on"] = on
+            render_premium()
+        cam = session.agent.webcam if session.agent is not None else None
+        st = cam.status() if cam else {}
+        if not pricing.has("webcam"):
+            cam_status.configure(text="Premium: use the phone's camera in Zoom, Meet or OBS.")
+        elif st.get("live"):
+            extra = f" Virtual camera: {st['device']}." if st.get("virtual") else ""
+            cam_status.configure(text=f"Live from {st.get('source') or 'your phone'}.{extra}")
+        else:
+            cam_status.configure(text="Open edgeflow on the phone, then Webcam.")
+        top = cam_win["top"]
+        if cam and top is not None and top.winfo_exists() and cam.latest and st.get("live"):
+            try:
+                import io
+                from PIL import Image, ImageTk
+                img = Image.open(io.BytesIO(cam.latest))
+                img.thumbnail((max(320, top.winfo_width()), max(240, top.winfo_height())))
+                cam_win["photo"] = ImageTk.PhotoImage(img)
+                cam_win["label"].configure(image=cam_win["photo"], text="")
+            except Exception:  # noqa: BLE001 - a bad frame just waits for the next
+                pass
+        root.after(80 if (top is not None and st.get("live")) else 700, render_camera)
+
+    render_premium()
+    root.after(700, render_camera)
 
     # ---- Internet access (Share tab) -----------------------------------------------
     from .internet import VIEWER_URL, new_id, pretty_id
@@ -1582,6 +1707,9 @@ def run() -> int:
         if not paths:
             return
         to = selected["name"]
+        if not pricing.has("files"):
+            messagebox.showinfo("edgeflow", pricing.locked_note("files"))
+            return
         if session.mode != "host" or not to:
             messagebox.showinfo("edgeflow", "Connect a phone or tablet first.")
             return

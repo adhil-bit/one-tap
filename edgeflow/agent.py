@@ -24,12 +24,14 @@ from dataclasses import dataclass, field
 
 from . import audio as A
 from . import events as E
+from . import pricing
 from . import protocol as P
 from . import screen as S
 from .backends.base import InputBackend
 from .layout import Crossing, Device, Layout
 from .transport import Connection, PeerInfo, Server, connect
 from .util import emit, join_all
+from .webcam import WebcamSink
 
 CHUNK = 64 * 1024
 CLIP_POLL = 0.6
@@ -109,6 +111,7 @@ class Agent:
         self.on_file = None              # window app: fn(path, peer_name)
         self.last_code = ""
         self.notifications: list[dict] = []
+        self.webcam = WebcamSink()             # phone camera frames (premium)
         self._join_order: list[str] = []  # peer ids, for Ctrl+Alt+1..9
         self._park_jump: tuple[int, int, int, int] | None = None
         # remote screen: viewers that see (and maybe control) this screen
@@ -173,6 +176,7 @@ class Agent:
             f"{dev.w}x{dev.h}) on the {side} edge")
         conn.send(CTRL, {"action": "layout", "w": self.layout.host_w,
                          "h": self.layout.host_h, "side": side})
+        self.share_license(conn)
         if self.audio_tx is not None:
             target = self._peer_addr(conn)
             if target not in self.audio_tx.targets:
@@ -330,6 +334,9 @@ class Agent:
             log(f"could not copy the code: {exc}")
 
     def reply_notification(self, peer_id: str, key: str, text: str) -> bool:
+        if not pricing.has("reply"):
+            log(pricing.locked_note("reply"))
+            return False
         conn = self.peers.get(peer_id)
         if conn is None:
             return False
@@ -538,7 +545,7 @@ class Agent:
                 pass
         elif msg.type == CTRL and msg.get("action") == "notify":
             info = {k: str(msg.get(k, "")) for k in ("app", "title", "text", "key")}
-            info["reply"] = bool(msg.get("reply"))
+            info["reply"] = bool(msg.get("reply")) and pricing.has("reply")
             info["peer_id"] = conn.peer.id
             m = CODE_RE.search(f"{info['title']} {info['text']}")
             info["code"] = m.group(1) if m else ""
@@ -549,6 +556,21 @@ class Agent:
                 f"{info['text'][:80]}")
             if self.on_notify:
                 self.on_notify(conn.peer.name, info)
+        elif msg.type == P.CAM:
+            if pricing.has("webcam"):
+                self.webcam.feed(msg.payload, int(msg.get("w", 0) or 0), int(msg.get("h", 0) or 0),
+                                 conn.peer.name)
+        elif msg.type == CTRL and msg.get("action") == "cam_state":
+            if msg.get("on"):
+                log(f"{conn.peer.name}: camera on" + ("" if pricing.has("webcam") else
+                                                     " (" + pricing.locked_note("webcam") + ")"))
+            else:
+                self.webcam.source_stopped()
+                log(f"{conn.peer.name}: camera off")
+            if self.on_status:
+                self.on_status(self.status())
+        elif msg.type == CTRL and msg.get("action") == "license":
+            self._take_license(conn, str(msg.get("key", "")))
         elif msg.type == CTRL and msg.get("action") == "set_edge":
             self.move_peer(conn, str(msg.get("side", "")).lower())
         elif msg.type == CTRL and msg.get("action") == "release":
@@ -716,8 +738,31 @@ class Agent:
     def _hash(data: bytes) -> str:
         return hashlib.sha1(data).hexdigest() if data else ""
 
+    # ------------------------------------------------------------- license
+    def share_license(self, conn: Connection | None = None) -> None:
+        """Hand this PC's valid license key to a paired phone (or to all)."""
+        key = pricing.current_key() if pricing.license_info() else ""
+        if not key:
+            return
+        for c in ([conn] if conn is not None else list(self.peers.by_id.values())):
+            c.send(CTRL, {"action": "license", "key": key})
+
+    def _take_license(self, conn: Connection, key: str) -> None:
+        if pricing.license_info() or not pricing.verify(key):
+            return
+        if pricing.set_license(key):
+            log(f"premium license received from {conn.peer.name}")
+            if self.on_status:
+                self.on_status(self.status())
+
+    def stop_phone_camera(self) -> None:
+        for c in list(self.peers.by_id.values()):
+            c.send(CTRL, {"action": "cam_stop"})
+
     # ------------------------------------------------------------- files
     def send_file(self, conn: Connection, path: str) -> None:
+        if not pricing.has("files"):
+            raise PermissionError(pricing.locked_note("files"))
         size = os.path.getsize(path)
         name = os.path.basename(path)
         self._file_seq += 1
@@ -783,6 +828,8 @@ class Agent:
             "layout": self.layout.to_dict() if self.layout else None,
             "screens": self.screen_viewers(),
             "internet": self.internet.info() if self.internet else None,
+            "webcam": self.webcam.status(),
+            "premium": bool(pricing.license_info()),
         }
 
     def peer_by_name(self, name: str) -> Connection | None:
@@ -801,6 +848,7 @@ class Agent:
         if self.audio_rx is not None:
             self.audio_rx.stop()
         self.stop_internet()
+        self.webcam.stop()
         for sess in list(self.screens.values()):
             sess.stop()
             sess.conn.close("host stopped")

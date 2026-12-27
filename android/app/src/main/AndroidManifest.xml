@@ -71,6 +71,15 @@
             android:screenOrientation="portrait"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
 
+        <!-- phone as webcam (premium): streams the camera to the PC while open -->
+        <activity
+            android:name=".WebcamActivity"
+            android:exported="false"
+            android:label="Webcam"
+            android:screenOrientation="landscape"
+            android:configChanges="keyboard|keyboardHidden|navigation|uiMode"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
+
         <activity
             android:name=".ShareActivity"
             android:exported="true"
