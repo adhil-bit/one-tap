@@ -1298,6 +1298,59 @@ def run() -> int:
     render_premium()
     root.after(700, render_camera)
 
+    # ---- "Update available" popup ----------------------------------------------
+    update_box: dict = {"info": None, "shown": False}
+
+    def check_updates() -> None:
+        from . import updates
+
+        def work() -> None:
+            update_box["info"] = updates.check(skip=cfg.get("skip_version", ""))
+        threading.Thread(target=work, daemon=True, name="ef-update").start()
+        root.after(8000, show_update)
+        root.after(12 * 3600 * 1000, check_updates)     # long-running sessions check again
+
+    def show_update() -> None:
+        info = update_box["info"]
+        if not info or update_box["shown"]:
+            return
+        update_box["shown"] = True
+        top = tk.Toplevel(root)
+        top.title("edgeflow update")
+        top.configure(background=CARD)
+        top.resizable(False, False)
+        top.transient(root)
+        box = tk.Frame(top, background=CARD, padx=26, pady=22)
+        box.pack(fill="both", expand=True)
+        label(box, f"Update available: edgeflow {info['version']}", "h2").pack(anchor="w")
+        if info.get("title"):
+            label(box, info["title"], "body", MUTED).pack(anchor="w", pady=(2, 10))
+        if info.get("notes"):
+            label(box, "What's fixed and new", "small").pack(anchor="w", pady=(4, 4))
+            for note in info["notes"]:
+                note_lab = label(box, "\u2022  " + note, "body")
+                note_lab.configure(wraplength=440, justify="left")
+                note_lab.pack(anchor="w", fill="x")
+        row = tk.Frame(box, background=CARD)
+        row.pack(fill="x", pady=(18, 0))
+
+        def download() -> None:
+            import webbrowser
+            webbrowser.open(info.get("link") or "https://adhil-bit.github.io/one-tap/")
+            top.destroy()
+
+        def skip() -> None:
+            cfg["skip_version"] = info["version"]
+            config.save(cfg)
+            top.destroy()
+
+        Pill(row, "Download update", download, kind="primary", width=170, height=40).pack(side="left")
+        link(row, "Later", top.destroy).pack(side="left", padx=(16, 0))
+        link(row, "Skip this version", skip).pack(side="left", padx=(16, 0))
+        append_log(f"update available: edgeflow {info['version']}")
+
+    root.after(4000, check_updates)
+
     # ---- Internet access (Share tab) -----------------------------------------------
     from .internet import VIEWER_URL, new_id, pretty_id
     remote_view = tk.Frame(views, background=BG)

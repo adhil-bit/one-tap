@@ -416,6 +416,23 @@ Rebuild and release after `genkey`. Keep `~/.edgeflow-license/private.pem` backe
 private: anyone holding it can make keys. A buyer pastes the key in Settings > Premium on
 the PC or the phone; paired devices share it.
 
+## Publishing an update (the "Update available" popup)
+
+The PC and Android apps check `edgeflow/web/version.json` (published with the web viewer
+at https://adhil-bit.github.io/one-tap/version.json) when they open, at most twice a day.
+If its version is newer than theirs, they show **Update available** with the notes and
+Download / Later / Skip this version. The check is a plain download with no ID or device
+data.
+
+To ship an update:
+
+1. Bump the version in `pyproject.toml`, `edgeflow/__init__.py` and
+   `android/app/build.gradle.kts` (`versionName`).
+2. Merge and let the release builds finish.
+3. Edit `edgeflow/web/version.json`: the new `version`, a short `title` and the `notes`
+   (what's fixed and new), and the download links. Merging it publishes the file and
+   every app shows the popup.
+
 ## License
 
 Proprietary. Free to use: no login, no account, nothing to pay.

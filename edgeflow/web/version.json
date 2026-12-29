@@ -1,0 +1,17 @@
+{
+  "version": "0.1.0",
+  "date": "2026-12-24",
+  "title": "Tablet keyboard fixes",
+  "notes": [
+    "Typing on a tablet from Ubuntu or Windows no longer stays on the PC or gets lost",
+    "Numpad keys, Right Alt and AltGr characters work",
+    "Phone remote screen: smoother, and Back, Home and Recents buttons"
+  ],
+  "downloads": {
+    "android": "https://github.com/adhil-bit/one-tap/releases/download/latest/edgeflow-release.apk",
+    "windows": "https://github.com/adhil-bit/one-tap/releases/download/latest/edgeflow-setup.exe",
+    "linux": "https://github.com/adhil-bit/one-tap/releases/download/latest/edgeflow_0.1.0_amd64.deb",
+    "macos": "https://github.com/adhil-bit/one-tap/releases/download/latest/edgeflow-macos-arm64"
+  },
+  "page": "https://adhil-bit.github.io/one-tap/"
+}

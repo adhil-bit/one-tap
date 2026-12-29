@@ -133,6 +133,7 @@ class MainActivity : Activity() {
         LinkService.listeners.add(refresh)
         HostScreenService.listeners.add(hostRefresh)
         render()
+        UpdateCheck.maybeCheck(this)        // "Update available" popup, at most twice a day
         if (LinkService.instance?.state != LinkService.State.CONNECTED) search()
     }
 
