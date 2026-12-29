@@ -157,6 +157,7 @@ class LinkService : Service() {
                 main.post {
                     note("Connected to ${c.host}")
                     setState(State.CONNECTED)
+                    shareLicense()
                     if (prefs.getBoolean("audio", false)) startAudio()
                 }
             } catch (e: Exception) {
@@ -249,7 +250,13 @@ class LinkService : Service() {
             "edge_taken" -> note("The ${h.optString("side")} edge is used by ${h.optString("by")}")
             "screenshot" -> EdgeAccessibilityService.instance?.screenshot()
                 ?: note("Turn on the accessibility service to take screenshots")
-            "reply" -> NotifyListener.reply(h.optString("key"), h.optString("text"))
+            "reply" -> NotifyListener.reply(this, h.optString("key"), h.optString("text"))
+            "license" -> {
+                if (Pricing.info(this) == null && Pricing.setLicense(this, h.optString("key"))) {
+                    note("Premium license received from your PC"); notifyUi()
+                }
+            }
+            "cam_stop" -> main.post { WebcamActivity.instance?.finish() }
         }
     }
 
@@ -319,6 +326,7 @@ class LinkService : Service() {
     }
 
     fun sendUris(uris: List<Uri>): Boolean {
+        if (!Pricing.has(this, "files")) { note(Pricing.lockedNote("files")); return false }
         val c = client?.takeIf { it.isOpen } ?: return false
         Thread({
             for (u in uris) {
@@ -337,6 +345,32 @@ class LinkService : Service() {
             }
         }, "ef-send").start()
         return true
+    }
+
+    /** Hands this phone's valid license key to the PC (it keeps one if it has none). */
+    fun shareLicense() {
+        if (Pricing.info(this) == null) return
+        val key = Pricing.currentKey(this)
+        client?.takeIf { it.isOpen }?.let { c ->
+            Thread({ c.send(Wire.CTRL, JSONObject().put("action", "license").put("key", key)) }, "ef-lic").start()
+        }
+    }
+
+    /** Webcam: one JPEG frame. Returns false while the previous one is still being sent. */
+    private val camBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun sendCamFrame(jpeg: ByteArray, w: Int, h: Int): Boolean {
+        val c = client?.takeIf { it.isOpen } ?: return false
+        if (!camBusy.compareAndSet(false, true)) return false
+        Thread({
+            try { c.send(Wire.CAM, JSONObject().put("w", w).put("h", h), jpeg) } finally { camBusy.set(false) }
+        }, "ef-cam").start()
+        return true
+    }
+
+    fun sendCamState(on: Boolean) {
+        client?.takeIf { it.isOpen }?.let { c ->
+            Thread({ c.send(Wire.CTRL, JSONObject().put("action", "cam_state").put("on", on)) }, "ef-camst").start()
+        }
     }
 
     fun sendNotification(info: JSONObject) {

@@ -30,7 +30,7 @@ jobs:
       - name: Collect the viewer files
         run: |
           mkdir site
-          cp edgeflow/web/index.html edgeflow/web/common.js site/
+          cp edgeflow/web/index.html edgeflow/web/common.js edgeflow/web/version.json site/
           touch site/.nojekyll
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

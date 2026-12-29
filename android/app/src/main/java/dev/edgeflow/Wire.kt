@@ -26,6 +26,7 @@ object Wire {
     const val FILE_OFFER = "foffer"
     const val FILE_DATA = "fdata"
     const val FILE_DONE = "fdone"
+    const val CAM = "cam"        // phone camera frame (JPEG), for the PC webcam
     const val CHUNK = 256 * 1024
     const val PING = "ping"
     const val PONG = "pong"

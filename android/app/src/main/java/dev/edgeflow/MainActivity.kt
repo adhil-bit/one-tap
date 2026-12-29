@@ -108,6 +108,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Pricing.trialStart(this)            // the free trial counts from the first launch
         ui = Ui(this)
         window.statusBarColor = p.bg
         window.navigationBarColor = p.card
@@ -132,6 +133,7 @@ class MainActivity : Activity() {
         LinkService.listeners.add(refresh)
         HostScreenService.listeners.add(hostRefresh)
         render()
+        UpdateCheck.maybeCheck(this)        // "Update available" popup, at most twice a day
         if (LinkService.instance?.state != LinkService.State.CONNECTED) search()
     }
 
@@ -712,6 +714,7 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 14)
         }
+        if (!Pricing.has(this, "remote_screen")) { toast(Pricing.lockedNote("remote_screen")); return }
         val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
         @Suppress("DEPRECATION")
         startActivityForResult(mpm.createScreenCaptureIntent(), 13)
@@ -797,9 +800,71 @@ class MainActivity : Activity() {
             openSub(welcomePage()) })
         help.addView(row("Activity log", "What happened, for troubleshooting", chevron()) { openSub(activityPage()) })
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
-        help.addView(row("About edgeflow", "Version $version · open source", null))
+        help.addView(row("About edgeflow", "Version $version · free, no login", null))
         pg.addView(help)
+        pg.addView(label("Premium"))
+        premiumHolder = FrameLayout(this)
+        pg.addView(premiumHolder)
+        renderPremium()
+        // Paid plans: hidden until Pricing.ENABLED is switched on.
+        val plans = Pricing.visiblePlans()
+        if (plans.isNotEmpty()) {
+            pg.addView(label("Plans"))
+            val box = ui.vbox().apply { background = ui.rounded(p.card, 18, 1, p.line) }
+            plans.forEachIndexed { i, plan ->
+                box.addView(row(plan.name, Pricing.priceLabel(plan), null, first = i == 0))
+            }
+            pg.addView(box)
+        }
         return pg
+    }
+
+    private var premiumHolder: FrameLayout? = null
+    private var premiumState: String? = null
+
+    private fun renderPremium() {
+        val holder = premiumHolder ?: return
+        val on = !Pricing.PAID_FEATURES_LOCKED || Pricing.info(this) != null
+        val state = "$on/${Pricing.trialDaysLeft(this)}"
+        if (state == premiumState) return
+        premiumState = state
+        holder.removeAllViews()
+        holder.addView(premiumBox())
+    }
+
+    /** License key and the premium features (file transfer, reply from PC, QR pairing, webcam). */
+    private fun premiumBox(): View {
+        val box = ui.vbox().apply { background = ui.rounded(p.card, 18, 1, p.line) }
+        val names = Pricing.FEATURE_NAMES.values.joinToString(", ")
+        val unlocked = !Pricing.PAID_FEATURES_LOCKED || Pricing.info(this) != null
+        if (unlocked) {
+            box.addView(row("Premium is active", names, null, first = true))
+        } else {
+            box.addView(row("Premium, one-time purchase", "$names. Have a license key? Paste it below.",
+                null, first = true))
+            val form = ui.hbox().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(14)) }
+            val input = EditText(this).apply {
+                hint = "EF1-…"; isSingleLine = true; textSize = 14f
+                setTextColor(p.text); setHintTextColor(p.muted)
+            }
+            form.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            form.addView(ui.button("Unlock", "primary") {
+                if (Pricing.setLicense(this, input.text.toString())) {
+                    LinkService.instance?.shareLicense()
+                    toast("Premium unlocked"); renderPremium()
+                } else toast("That license key isn't valid")
+            })
+            box.addView(form)
+        }
+        if (Pricing.TRIAL_DAYS > 0 && Pricing.PAID_FEATURES_LOCKED) {
+            val days = Pricing.trialDaysLeft(this)
+            val basic = Pricing.BASIC_NAMES.values.joinToString(" and ")
+            box.addView(row(basic, if (days > 0) "Free for $days more day${if (days == 1) "" else "s"}"
+                else "The free year has ended: a license key unlocks them", null))
+        }
+        box.addView(row("Phone as webcam", "Use this camera in Zoom, Meet or OBS on your PC", chevron()) {
+            WebcamActivity.open(this) })
+        return box
     }
 
     private data class Perm(val title: String, val why: String, val done: Boolean, val needed: Boolean,
@@ -832,6 +897,7 @@ class MainActivity : Activity() {
         swAudio.isChecked = prefs.getBoolean("audio", false)
         swRelay.isChecked = prefs.getBoolean("relay", false)
         settingsRendering = false
+        renderPremium()
         permBox.removeAllViews()
         for ((i, pm) in perms().withIndex()) {
             val right = if (pm.done) ui.text("✓ On", 13f, p.good, true)
@@ -1028,10 +1094,12 @@ class MainActivity : Activity() {
     }
 
     private fun scan() {
+        if (!Pricing.has(this, "qr_pair")) { toast(Pricing.lockedNote("qr_pair")); return }
         startActivityForResult(Intent(this, ScanActivity::class.java), 11)
     }
 
     private fun pickFiles() {
+        if (!Pricing.has(this, "files")) { toast(Pricing.lockedNote("files")); return }
         if (LinkService.instance?.state != LinkService.State.CONNECTED) {
             toast("Connect to your PC first"); return
         }
@@ -1090,6 +1158,9 @@ class MainActivity : Activity() {
     }
 
     private fun handlePairUri(uri: Uri) {
+        if (!Pricing.has(this, "qr_pair")) {
+            toast("QR pairing is a premium feature: type the PC's address and code instead"); return
+        }
         val host = uri.getQueryParameter("h") ?: return
         val code = uri.getQueryParameter("c") ?: return
         toast("Pairing with ${uri.getQueryParameter("n") ?: host}")

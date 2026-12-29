@@ -388,6 +388,56 @@ The two rules that make it feel native:
 - The host accepts a peer only after a correct HMAC proof, and the code is
   rotatable with `edgeflow code --new`.
 
+## Premium features and license keys
+
+**Normal features** (mouse & keyboard sharing, remote screen) are **free for one year**
+from the first time the app runs on a device (`TRIAL_DAYS = 365`; 0 turns it off); after
+that they need a key for their plan (Remote screen \$6, Mouse & keyboard \$7, or All
+premium \$9, one-time).
+
+**Premium features** are a one-time purchase from day one, with no trial
+(`PAID_FEATURES_LOCKED` in `edgeflow/pricing.py` and Android's `Pricing.kt`; set both to
+false to make them free):
+
+- **File transfer** both ways (drop zone, Send files, Android share menu)
+- **Reply from PC** to phone notifications
+- **QR pairing** (typing the address and code stays free)
+- **Phone as webcam**: on the phone, Settings > Premium > Phone as webcam. On Linux
+  the PC turns it into a camera named "edgeflow" (Settings > Premium > Virtual
+  camera; one-time setup: `sudo apt install v4l2loopback-dkms ffmpeg && sudo modprobe
+  v4l2loopback exclusive_caps=1 card_label=edgeflow`). On Windows and macOS open
+  Camera window and capture it in OBS (Window Capture, then Start Virtual Camera).
+
+Keys work offline, with no server and no login. The owner makes them:
+
+```
+python tools/license_tool.py genkey     # once: private key in ~/.edgeflow-license/, public key into the apps
+python tools/license_tool.py issue      # one premium key per buyer, e.g. EF1-...
+python tools/license_tool.py check EF1-...
+```
+
+Rebuild and release after `genkey`. Keep `~/.edgeflow-license/private.pem` backed up and
+private: anyone holding it can make keys. A buyer pastes the key in Settings > Premium on
+the PC or the phone; paired devices share it.
+
+## Publishing an update (the "Update available" popup)
+
+The PC and Android apps check `edgeflow/web/version.json` (published with the web viewer
+at https://adhil-bit.github.io/one-tap/version.json) when they open, at most twice a day.
+If its version is newer than theirs, they show **Update available** with the notes and
+Download / Later / Skip this version. The check is a plain download with no ID or device
+data.
+
+To ship an update:
+
+1. Bump the version in `pyproject.toml`, `edgeflow/__init__.py` and
+   `android/app/build.gradle.kts` (`versionName`).
+2. Merge and let the release builds finish.
+3. Edit `edgeflow/web/version.json`: the new `version`, a short `title` and the `notes`
+   (what's fixed and new), and the download links. Merging it publishes the file and
+   every app shows the popup.
+
 ## License
 
-MIT.
+Proprietary. Free to use: no login, no account, nothing to pay.
+The source code is not licensed for redistribution.

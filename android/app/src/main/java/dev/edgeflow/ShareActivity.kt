@@ -36,8 +36,12 @@ class ShareActivity : Activity() {
             }
             else -> false
         }
+        val files = intent?.action == Intent.ACTION_SEND_MULTIPLE ||
+            (intent?.action == Intent.ACTION_SEND && stream() != null)
         Toast.makeText(this,
-            if (ok) "Sent to your PC" else "Not connected - open edgeflow and connect first",
+            if (ok) "Sent to your PC"
+            else if (files && !Pricing.has(this, "files")) Pricing.lockedNote("files")
+            else "Not connected - open edgeflow and connect first",
             Toast.LENGTH_SHORT).show()
         finish()
     }

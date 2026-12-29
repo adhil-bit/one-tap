@@ -33,6 +33,7 @@ CLIP = "clip"                # clipboard text / small binary
 FILE_OFFER = "foffer"        # incoming file announcement
 FILE_DATA = "fdata"          # file chunk (binary payload)
 FILE_DONE = "fdone"          # file finished
+CAM = "cam"                  # phone camera frame (JPEG payload), for the webcam
 PING = "ping"
 PONG = "pong"
 BYE = "bye"
