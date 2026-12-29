@@ -22,6 +22,8 @@ def keypair(tmp_path, monkeypatch):
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
     monkeypatch.setattr(pricing, "PUBLIC_KEY_B64", pub)
     monkeypatch.setattr(pricing, "LICENSE_PATH", str(tmp_path / "license.txt"))
+    monkeypatch.setattr(pricing, "TRIAL_PATH", str(tmp_path / "trial.json"))
+    monkeypatch.setattr(pricing, "TRIAL_DAYS", 0)          # these tests are about keys
     pricing._cache.update(key=None, data=None)
     return pem
 
@@ -119,3 +121,35 @@ def test_android_matches_and_is_locked():
     assert 'Pricing.has(ctx, "reply")' in notify
     manifest = (ROOT / "android/app/src/main/AndroidManifest.xml").read_text()
     assert ".WebcamActivity" in manifest
+
+
+def test_one_year_trial_unlocks_then_ends(tmp_path, monkeypatch):
+    import json, time
+    monkeypatch.setattr(pricing, "LICENSE_PATH", str(tmp_path / "none.txt"))
+    monkeypatch.setattr(pricing, "TRIAL_PATH", str(tmp_path / "trial.json"))
+    pricing._cache.update(key=None, data=None)
+    assert pricing.TRIAL_DAYS == 365
+    assert pricing.trial_days_left() == 365          # first run starts the trial
+    assert all(pricing.has(f) for f in pricing.FEATURES)
+    started = json.loads((tmp_path / "trial.json").read_text())["start"]
+    assert abs(started - time.time()) < 5
+    # 300 days in: 65 left, still unlocked
+    (tmp_path / "trial.json").write_text(json.dumps({"start": time.time() - 300 * 86400}))
+    assert pricing.trial_days_left() == 65 and pricing.has("webcam")
+    # a year and a day in: over, locked again without a key
+    (tmp_path / "trial.json").write_text(json.dumps({"start": time.time() - 366 * 86400}))
+    assert pricing.trial_days_left() == 0 and not pricing.has("webcam")
+
+
+def test_trial_file_in_the_future_restarts(tmp_path, monkeypatch):
+    import json, time
+    monkeypatch.setattr(pricing, "TRIAL_PATH", str(tmp_path / "trial.json"))
+    (tmp_path / "trial.json").write_text(json.dumps({"start": time.time() + 400 * 86400}))
+    assert pricing.trial_days_left() == 365
+
+
+def test_android_trial_matches():
+    kt = (ROOT / "android/app/src/main/java/dev/edgeflow/Pricing.kt").read_text()
+    assert "const val TRIAL_DAYS = 365" in kt and "if (trialActive(ctx)) return true" in kt
+    main = (ROOT / "android/app/src/main/java/dev/edgeflow/MainActivity.kt").read_text()
+    assert "Pricing.trialStart(this)" in main

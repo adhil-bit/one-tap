@@ -22,6 +22,9 @@ object Pricing {
     /** Premium features need a valid license key while this is true. */
     const val PAID_FEATURES_LOCKED = true
 
+    /** Free trial: every premium feature works this many days from first launch. 0 = off. */
+    const val TRIAL_DAYS = 365
+
     /** Written by `python tools/license_tool.py genkey`. Empty: no key is valid yet. */
     const val PUBLIC_KEY_B64 = ""
 
@@ -84,9 +87,29 @@ object Pricing {
         ctx.getSharedPreferences(LinkService.PREFS, Context.MODE_PRIVATE).edit().remove(PREF).apply()
     }
 
+    /** When the trial began (ms): the first time the app asked, saved then. */
+    fun trialStart(ctx: Context): Long {
+        val prefs = ctx.getSharedPreferences(LinkService.PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val saved = prefs.getLong("trial_start", 0L)
+        if (saved in 1..(now + 86_400_000L)) return saved
+        prefs.edit().putLong("trial_start", now).apply()
+        return now
+    }
+
+    /** Whole days of free trial left on this phone (0 when over or off). */
+    fun trialDaysLeft(ctx: Context): Int {
+        if (TRIAL_DAYS <= 0) return 0
+        val left = trialStart(ctx) + TRIAL_DAYS * 86_400_000L - System.currentTimeMillis()
+        return if (left <= 0) 0 else ((left + 86_399_999L) / 86_400_000L).toInt()
+    }
+
+    fun trialActive(ctx: Context): Boolean = trialDaysLeft(ctx) > 0
+
     /** Whether this phone may use a paid feature right now. */
     fun has(ctx: Context, feature: String): Boolean {
         if (!PAID_FEATURES_LOCKED || feature !in FEATURES) return true
+        if (trialActive(ctx)) return true
         val data = info(ctx) ?: return false
         val plan = PLANS.firstOrNull { it.key == data.optString("p") } ?: return false
         return FEATURES[feature] in plan.covers

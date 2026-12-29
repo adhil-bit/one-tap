@@ -387,7 +387,9 @@ The two rules that make it feel native:
 ## Premium features and license keys
 
 These need a premium license key (`PAID_FEATURES_LOCKED` in `edgeflow/pricing.py`
-and Android's `Pricing.kt`; set both to false to make them free):
+and Android's `Pricing.kt`; set both to false to make them free). Every device first
+gets a **1-year free trial** of all of them, counted from the first time the app runs
+there (`TRIAL_DAYS = 365`; 0 turns the trial off):
 
 - **File transfer** both ways (drop zone, Send files, Android share menu)
 - **Reply from PC** to phone notifications

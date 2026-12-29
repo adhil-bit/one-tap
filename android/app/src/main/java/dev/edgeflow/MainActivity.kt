@@ -108,6 +108,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Pricing.trialStart(this)            // the free trial counts from the first launch
         ui = Ui(this)
         window.statusBarColor = p.bg
         window.navigationBarColor = p.card
@@ -817,13 +818,14 @@ class MainActivity : Activity() {
     }
 
     private var premiumHolder: FrameLayout? = null
-    private var premiumShown: Boolean? = null
+    private var premiumState: String? = null
 
     private fun renderPremium() {
         val holder = premiumHolder ?: return
         val on = !Pricing.PAID_FEATURES_LOCKED || Pricing.info(this) != null
-        if (on == premiumShown) return
-        premiumShown = on
+        val state = "$on/${Pricing.trialDaysLeft(this)}"
+        if (state == premiumState) return
+        premiumState = state
         holder.removeAllViews()
         holder.addView(premiumBox())
     }
@@ -836,7 +838,10 @@ class MainActivity : Activity() {
         if (unlocked) {
             box.addView(row("Premium is active", names, null, first = true))
         } else {
-            box.addView(row("Unlock premium", "Paste your license key: $names", null, first = true))
+            val days = Pricing.trialDaysLeft(this)
+            box.addView(if (days > 0)
+                row("Free trial: $days day${if (days == 1) "" else "s"} left", "$names. Have a license key? Paste it below.", null, first = true)
+            else row("Your free trial has ended", "Paste your license key: $names", null, first = true))
             val form = ui.hbox().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(14)) }
             val input = EditText(this).apply {
                 hint = "EF1-…"; isSingleLine = true; textSize = 14f

@@ -6,6 +6,8 @@ Two switches live here:
   for now (preview on one machine with EDGEFLOW_SHOW_PRICING=1).
 * PAID_FEATURES_LOCKED (True): the premium features below need a license key.
   Set it to False to give every user everything for free.
+* TRIAL_DAYS (365): before a key is needed, each device gets this many days of
+  every premium feature, counted from the first time the app runs there.
 
 License keys need no server and no login. The owner signs each key with a
 private key that never leaves their machine (tools/license_tool.py); the app
@@ -29,12 +31,17 @@ PRICING_ENABLED = False
 # The premium features below need a valid license key while this is True.
 PAID_FEATURES_LOCKED = True
 
+# Free trial: every premium feature works for this many days from the first time
+# the app runs on a device. 0 turns the trial off.
+TRIAL_DAYS = 365
+
 # The owner's public key (SubjectPublicKeyInfo DER, base64), written here by
 # `python tools/license_tool.py genkey`. Empty: no key is valid yet.
 PUBLIC_KEY_B64 = ""
 
 KEY_PREFIX = "EF1-"
 LICENSE_PATH = os.path.expanduser("~/.config/edgeflow/license.txt")
+TRIAL_PATH = os.path.expanduser("~/.config/edgeflow/trial.json")
 
 
 @dataclass(frozen=True)
@@ -163,9 +170,46 @@ def clear_license() -> None:
     _cache.update(key=None, data=None)
 
 
+# ------------------------------------------------------------------ free trial
+def trial_start() -> float:
+    """When the trial began (Unix time): the first time the app asked, saved then."""
+    import time
+    try:
+        with open(TRIAL_PATH, "r", encoding="utf-8") as fh:
+            start = float(json.load(fh)["start"])
+        if 0 < start <= time.time() + 86400:
+            return start
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    start = time.time()
+    try:
+        os.makedirs(os.path.dirname(TRIAL_PATH), mode=0o700, exist_ok=True)
+        with open(TRIAL_PATH, "w", encoding="utf-8") as fh:
+            json.dump({"start": start}, fh)
+    except OSError:
+        pass
+    return start
+
+
+def trial_days_left() -> int:
+    """Whole days of free trial left on this device (0 when over or off)."""
+    import math
+    import time
+    if TRIAL_DAYS <= 0:
+        return 0
+    left = trial_start() + TRIAL_DAYS * 86400 - time.time()
+    return max(0, math.ceil(left / 86400))
+
+
+def trial_active() -> bool:
+    return trial_days_left() > 0
+
+
 def has(feature: str) -> bool:
     """Whether this device may use a paid feature right now."""
     if not PAID_FEATURES_LOCKED or feature not in FEATURES:
+        return True
+    if trial_active():
         return True
     data = license_info()
     if not data:

@@ -53,6 +53,7 @@ def _conn(name="Pixel"):
 
 
 def test_frames_ignored_without_license(monkeypatch, tmp_path):
+    monkeypatch.setattr(pricing, "TRIAL_DAYS", 0)
     monkeypatch.setattr(pricing, "LICENSE_PATH", str(tmp_path / "none.txt"))
     pricing._cache.update(key=None, data=None)
     a = _agent()
@@ -70,6 +71,7 @@ def test_frames_used_when_unlocked(monkeypatch):
 
 
 def test_reply_and_files_gated(monkeypatch, tmp_path):
+    monkeypatch.setattr(pricing, "TRIAL_DAYS", 0)
     monkeypatch.setattr(pricing, "LICENSE_PATH", str(tmp_path / "none.txt"))
     pricing._cache.update(key=None, data=None)
     a = _agent()
@@ -92,6 +94,7 @@ def test_license_shared_from_phone(monkeypatch, tmp_path):
     monkeypatch.setattr(pricing, "PUBLIC_KEY_B64", base64.b64encode(priv.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode())
     monkeypatch.setattr(pricing, "LICENSE_PATH", str(tmp_path / "license.txt"))
+    monkeypatch.setattr(pricing, "TRIAL_DAYS", 0)
     pricing._cache.update(key=None, data=None)
     key = pricing.sign({"v": 1, "p": "premium", "id": "q"}, pem)
     a = _agent()

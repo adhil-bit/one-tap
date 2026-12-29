@@ -1193,9 +1193,15 @@ def run() -> int:
         elif info:
             prem_status.configure(text=f"Premium is active on this PC: {names}.", foreground=GOOD)
             key_row.pack_forget()
+        elif pricing.trial_active():
+            days = pricing.trial_days_left()
+            prem_status.configure(text=f"Free trial: {days} day{'s' if days != 1 else ''} left of "
+                                       f"{names}. Have a license key? Paste it here.",
+                                  foreground=GOOD)
+            key_row.pack(fill="x", pady=(6, 0), after=prem_status)
         else:
-            prem_status.configure(text=f"Paste your license key to unlock {names}.",
-                                  foreground=MUTED)
+            prem_status.configure(text=f"Your free trial has ended. Paste your license key "
+                                       f"to unlock {names}.", foreground=MUTED)
             key_row.pack(fill="x", pady=(6, 0), after=prem_status)
         draw_qr()
 
