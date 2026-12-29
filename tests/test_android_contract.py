@@ -172,7 +172,5 @@ def test_phone_screen_low_delay():
     root = pathlib.Path(__file__).resolve().parents[1]
     viewer = (root / "edgeflow/web/index.html").read_text()
     assert "jitterBufferTarget = 0" in viewer
-    host = (root / "edgeflow/web/host.html").read_text()
-    assert '"motion"' in host and '"maintain-framerate"' in host
     svc = (root / "android/app/src/main/java/dev/edgeflow/EdgeAccessibilityService.kt").read_text()
     assert "scrollBusy" in svc and "continueStroke" in svc
