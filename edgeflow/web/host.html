@@ -209,7 +209,8 @@ async function capture() {
   capturing = source.then((s) => {
     stream = s;
     const t = s.getVideoTracks()[0];
-    try { t.contentHint = "detail"; } catch (_) {}
+    // a phone screen is mostly scrolling and moving: keep the frame rate up
+    try { t.contentHint = cfg && cfg.source === "frames" ? "motion" : "detail"; } catch (_) {}
     const st = t.getSettings();
     if (cfg) { cfg.w = st.width; cfg.h = st.height; }
     t.onended = () => {
@@ -374,7 +375,9 @@ async function onOffer(src, p, via) {
       // on a slow or lossy link (mobile data) keep the picture moving and let it
       // get softer: "maintain-resolution" let the frame rate fall to ~0 there,
       // so the viewer's picture looked frozen while taps still worked
-      prm.degradationPreference = "balanced";
+      // a phone (frames) keeps its frame rate so scrolling stays live; a PC
+      // screen balances sharpness and motion
+      prm.degradationPreference = cfg.source === "frames" ? "maintain-framerate" : "balanced";
       await sender.setParameters(prm);
     } catch (_) {}
   }

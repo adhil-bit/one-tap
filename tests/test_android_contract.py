@@ -164,3 +164,15 @@ class TestAndroidContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+def test_phone_screen_low_delay():
+    """Phone remote screen: no extra buffering, frame rate kept, scroll without fling."""
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    viewer = (root / "edgeflow/web/index.html").read_text()
+    assert "jitterBufferTarget = 0" in viewer
+    host = (root / "edgeflow/web/host.html").read_text()
+    assert '"motion"' in host and '"maintain-framerate"' in host
+    svc = (root / "android/app/src/main/java/dev/edgeflow/EdgeAccessibilityService.kt").read_text()
+    assert "scrollBusy" in svc and "continueStroke" in svc

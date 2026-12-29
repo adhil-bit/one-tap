@@ -189,7 +189,11 @@ async function start() {
   dc.onmessage = (e) => onData(e.data);
   dc.onopen = () => { if (!live) goLive(); };
   pc.ontrack = (e) => {
-    if (stale()) return; $("video").srcObject = e.streams[0] || new MediaStream([e.track]); };
+    if (stale()) return;
+    // show each frame as soon as it arrives: no extra buffering (lower delay)
+    try { e.receiver.jitterBufferTarget = 0; } catch (_) {}
+    try { e.receiver.playoutDelayHint = 0; } catch (_) {}
+    $("video").srcObject = e.streams[0] || new MediaStream([e.track]); };
   pc.onconnectionstatechange = async () => {
     const st = pc && pc.connectionState;
     if (st === "connected") {
