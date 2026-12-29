@@ -97,6 +97,8 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        main.removeCallbacks(restoreKeyboard)
+        runCatching { softKeyboardController.showMode = SHOW_MODE_AUTO }
         closeHostWebNow()
         HostScreenService.instance?.shutdown()
         hideCursor()
@@ -209,7 +211,29 @@ class EdgeAccessibilityService : AccessibilityService() {
      *  gathered and put in as one burst: one read and one write per burst
      *  instead of per letter (letters went missing, and apps redrew the box
      *  on every key). */
-    fun typeText(s: String) = main.post { queueTyping(s) }
+    fun typeText(s: String) = main.post { pcTyping(); queueTyping(s) }
+
+    /*
+     * While the PC's keyboard types, the phone's own on-screen keyboard steps aside,
+     * as it does for a Bluetooth keyboard: otherwise it stays open, offers its
+     * suggestions and autocorrects over the PC's letters (doubled or wrong words).
+     * It comes back 20 seconds after the PC stops typing.
+     */
+    private var keyboardHidden = false
+    private val restoreKeyboard = Runnable {
+        keyboardHidden = false
+        runCatching { softKeyboardController.showMode = SHOW_MODE_AUTO }
+    }
+
+    private fun pcTyping() {
+        if (!getSharedPreferences(LinkService.PREFS, MODE_PRIVATE).getBoolean("hide_phone_keyboard", true)) return
+        if (!keyboardHidden) {
+            keyboardHidden = runCatching { softKeyboardController.showMode = SHOW_MODE_HIDDEN; true }
+                .getOrDefault(false)
+        }
+        main.removeCallbacks(restoreKeyboard)
+        main.postDelayed(restoreKeyboard, 20_000L)
+    }
 
     private val typing = StringBuilder()
     private var typingTries = 0
@@ -424,6 +448,7 @@ class EdgeAccessibilityService : AccessibilityService() {
             held.remove(k)
             return
         }
+        pcTyping()
         val again = !held.add(k)
         // a held key repeats: letters should, but Caps Lock must not flip back
         // and forth, nor Esc/Win go back or home many times
@@ -666,8 +691,15 @@ class EdgeAccessibilityService : AccessibilityService() {
         if (n.isPassword) return shadow[fieldKey(n)]?.toString() ?: ""
         n.refresh()
         recent(n)?.let { return it.text }
-        if (Build.VERSION.SDK_INT >= 26 && n.isShowingHintText) return ""
-        return n.text?.toString() ?: ""
+        val t = n.text?.toString() ?: ""
+        if (Build.VERSION.SDK_INT >= 26) {
+            if (n.isShowingHintText) return ""
+            // some apps (WhatsApp's search) put the grey hint in the text without
+            // saying so: typing must not add to "Ask Meta AI or Search"
+            val hint = n.hintText?.toString()
+            if (!hint.isNullOrEmpty() && t == hint) return ""
+        }
+        return t
     }
 
     private fun selection(n: AccessibilityNodeInfo, len: Int): Pair<Int, Int> {
