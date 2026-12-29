@@ -174,3 +174,14 @@ def test_phone_screen_low_delay():
     assert "jitterBufferTarget = 0" in viewer
     svc = (root / "android/app/src/main/java/dev/edgeflow/EdgeAccessibilityService.kt").read_text()
     assert "scrollBusy" in svc and "continueStroke" in svc
+
+
+def test_phone_typing_ignores_hint_and_hides_phone_keyboard():
+    """Typing from the PC: a hint shown as text isn't kept, and the phone's own
+    keyboard steps aside so its suggestions don't double the words."""
+    import pathlib
+    svc = (pathlib.Path(__file__).resolve().parents[1]
+           / "android/app/src/main/java/dev/edgeflow/EdgeAccessibilityService.kt").read_text()
+    assert "n.hintText" in svc and "t == hint" in svc
+    assert "SHOW_MODE_HIDDEN" in svc and "SHOW_MODE_AUTO" in svc
+    assert "pcTyping()" in svc
