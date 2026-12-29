@@ -77,6 +77,7 @@ class EdgeAccessibilityService : AccessibilityService() {
     private var pendingScrollY = 0f
     private var pendingScrollX = 0f
     private var scrollQueued = false
+    private var scrollBusy = false        // a scroll gesture is still on screen
     // keyboard
     private val held = HashSet<String>()
     private var capsLock = false
@@ -287,19 +288,55 @@ class EdgeAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Wheel scrolling. Notches are added up while a scroll gesture is on screen and
+     * sent as the next one when it ends: a new gesture would cancel the running one
+     * (lost, jumpy scrolling). Each one drags the content and then holds still
+     * briefly before lifting, so it moves exactly as far as the wheel and doesn't
+     * fling on after the wheel stops (that coasting felt like delay).
+     */
     private fun scroll(sx: Float, sy: Float) {
         pendingScrollX += sx; pendingScrollY += sy
-        if (scrollQueued) return
+        if (scrollQueued || scrollBusy) return
         scrollQueued = true
-        main.postDelayed({
-            scrollQueued = false
-            val step = dp(110f)
-            val dy = max(-6f, min(6f, pendingScrollY)) * step
-            val dx = max(-6f, min(6f, pendingScrollX)) * step
-            pendingScrollX = 0f; pendingScrollY = 0f
-            // wheel down (+y) shows content further down: the finger moves up
-            swipeAt(cursorX, cursorY, -dx, -dy, 160L)
-        }, 60L)
+        main.postDelayed({ scrollQueued = false; sendScroll() }, 16L)
+    }
+
+    private fun sendScroll() {
+        if (scrollBusy || (pendingScrollX == 0f && pendingScrollY == 0f)) return
+        val step = dp(90f)
+        val dy = max(-6f, min(6f, pendingScrollY)) * step
+        val dx = max(-6f, min(6f, pendingScrollX)) * step
+        pendingScrollX = 0f; pendingScrollY = 0f
+        val w = screenWidth() - 1f; val h = screenHeight() - 1f
+        val x = cursorX; val y = cursorY
+        // wheel down (+y) shows content further down: the finger moves up
+        val ex = min(max(x - dx, 1f), w); val ey = min(max(y - dy, 1f), h)
+        val drag = Path().apply { moveTo(x, y); lineTo(ex, ey) }
+        val done = object : GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) = finish()
+            override fun onCancelled(g: GestureDescription?) = finish()
+            fun finish() { main.post { scrollBusy = false; sendScroll() } }
+        }
+        scrollBusy = true
+        val ok = if (Build.VERSION.SDK_INT >= 26) {
+            val move = GestureDescription.StrokeDescription(drag, 0, 90L, true)
+            dispatchGesture(GestureDescription.Builder().addStroke(move).build(),
+                object : GestureResultCallback() {
+                    override fun onCompleted(g: GestureDescription?) {
+                        // hold still at the end, then lift: no fling
+                        val hold = move.continueStroke(Path().apply { moveTo(ex, ey); lineTo(ex, ey) }, 0, 50L, false)
+                        if (!dispatchGesture(GestureDescription.Builder().addStroke(hold).build(), done, null)) {
+                            done.finish()
+                        }
+                    }
+                    override fun onCancelled(g: GestureDescription?) = done.finish()
+                }, null)
+        } else {
+            dispatchGesture(GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(drag, 0, 140L)).build(), done, null)
+        }
+        if (!ok) scrollBusy = false
     }
 
     private fun swipeAt(x: Float, y: Float, dx: Float, dy: Float, ms: Long) {

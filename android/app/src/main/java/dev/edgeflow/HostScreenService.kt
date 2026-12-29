@@ -222,7 +222,7 @@ class HostScreenService : Service() {
         val img = try { rd.acquireLatestImage() } catch (e: Exception) { null } ?: return
         try {
             val now = SystemClock.uptimeMillis()
-            val gap = if (viewers.isEmpty()) 1000L else 50L      // up to 20 a second while watched
+            val gap = if (viewers.isEmpty()) 1000L else 40L      // up to 25 a second while watched
             if (now - lastFrame < gap) return
             lastFrame = now
             val plane = img.planes[0]
