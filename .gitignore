@@ -7,6 +7,7 @@ __pycache__/
 android/.gradle/
 android/build/
 android/app/build/
+android/typingtest/build/
 android/local.properties
 android/.idea/
 *.iml
