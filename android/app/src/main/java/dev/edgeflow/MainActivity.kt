@@ -713,6 +713,7 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 14)
         }
+        if (!Pricing.has(this, "remote_screen")) { toast(Pricing.lockedNote("remote_screen")); return }
         val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
         @Suppress("DEPRECATION")
         startActivityForResult(mpm.createScreenCaptureIntent(), 13)
@@ -838,10 +839,8 @@ class MainActivity : Activity() {
         if (unlocked) {
             box.addView(row("Premium is active", names, null, first = true))
         } else {
-            val days = Pricing.trialDaysLeft(this)
-            box.addView(if (days > 0)
-                row("Free trial: $days day${if (days == 1) "" else "s"} left", "$names. Have a license key? Paste it below.", null, first = true)
-            else row("Your free trial has ended", "Paste your license key: $names", null, first = true))
+            box.addView(row("Premium, one-time purchase", "$names. Have a license key? Paste it below.",
+                null, first = true))
             val form = ui.hbox().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(14)) }
             val input = EditText(this).apply {
                 hint = "EF1-…"; isSingleLine = true; textSize = 14f
@@ -855,6 +854,12 @@ class MainActivity : Activity() {
                 } else toast("That license key isn't valid")
             })
             box.addView(form)
+        }
+        if (Pricing.TRIAL_DAYS > 0 && Pricing.PAID_FEATURES_LOCKED) {
+            val days = Pricing.trialDaysLeft(this)
+            val basic = Pricing.BASIC_NAMES.values.joinToString(" and ")
+            box.addView(row(basic, if (days > 0) "Free for $days more day${if (days == 1) "" else "s"}"
+                else "The free year has ended: a license key unlocks them", null))
         }
         box.addView(row("Phone as webcam", "Use this camera in Zoom, Meet or OBS on your PC", chevron()) {
             WebcamActivity.open(this) })

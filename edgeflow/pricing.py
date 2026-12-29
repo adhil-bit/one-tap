@@ -6,8 +6,10 @@ Two switches live here:
   for now (preview on one machine with EDGEFLOW_SHOW_PRICING=1).
 * PAID_FEATURES_LOCKED (True): the premium features below need a license key.
   Set it to False to give every user everything for free.
-* TRIAL_DAYS (365): before a key is needed, each device gets this many days of
-  every premium feature, counted from the first time the app runs there.
+* TRIAL_DAYS (365): the normal features (mouse & keyboard sharing, remote
+  screen) are free for this many days from the first time the app runs on a
+  device; after that they need a key for their plan. The premium features are a
+  one-time purchase from day one: no trial.
 
 License keys need no server and no login. The owner signs each key with a
 private key that never leaves their machine (tools/license_tool.py); the app
@@ -31,8 +33,8 @@ PRICING_ENABLED = False
 # The premium features below need a valid license key while this is True.
 PAID_FEATURES_LOCKED = True
 
-# Free trial: every premium feature works for this many days from the first time
-# the app runs on a device. 0 turns the trial off.
+# Free year: the normal features work this many days from the first time the
+# app runs on a device. 0 turns the free period off.
 TRIAL_DAYS = 365
 
 # The owner's public key (SubjectPublicKeyInfo DER, base64), written here by
@@ -62,17 +64,24 @@ PLANS: tuple[Plan, ...] = (
 
 # Paid features, each with the plan scope that unlocks it.
 FEATURES: dict[str, str] = {
+    # normal features: free for the first TRIAL_DAYS, then their plan
+    "mouse_share": "mouse_share",      # mouse & keyboard (and clipboard) to another device
+    "remote_screen": "remote_screen",  # let others see / control this screen
+    # premium features: one-time purchase only
     "files": "premium",      # file transfer, both ways
     "reply": "premium",      # reply to phone notifications from the PC
     "qr_pair": "premium",    # pair by scanning a QR code
     "webcam": "premium",     # phone camera as the PC's webcam
 }
+TRIAL_FEATURES = ("mouse_share", "remote_screen")
+# The premium features, by name, for Settings.
 FEATURE_NAMES = {
     "files": "File transfer",
     "reply": "Reply from PC",
     "qr_pair": "QR pairing",
     "webcam": "Phone as webcam",
 }
+BASIC_NAMES = {"mouse_share": "Mouse & keyboard", "remote_screen": "Remote screen"}
 
 
 def enabled() -> bool:
@@ -209,7 +218,7 @@ def has(feature: str) -> bool:
     """Whether this device may use a paid feature right now."""
     if not PAID_FEATURES_LOCKED or feature not in FEATURES:
         return True
-    if trial_active():
+    if feature in TRIAL_FEATURES and trial_active():
         return True
     data = license_info()
     if not data:
@@ -219,4 +228,7 @@ def has(feature: str) -> bool:
 
 
 def locked_note(feature: str) -> str:
+    if feature in TRIAL_FEATURES:
+        return (f"The free year of {BASIC_NAMES[feature]} has ended on this device: "
+                "it needs a license key now (Settings > Premium).")
     return f"{FEATURE_NAMES.get(feature, feature)} needs a premium license key (Settings)."

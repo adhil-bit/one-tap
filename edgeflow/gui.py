@@ -1187,21 +1187,23 @@ def run() -> int:
     def render_premium() -> None:
         info = pricing.license_info()
         names = ", ".join(pricing.FEATURE_NAMES.values())
+        days = pricing.trial_days_left()
+        basic = " and ".join(pricing.BASIC_NAMES.values())
+        if pricing.TRIAL_DAYS <= 0 or not pricing.PAID_FEATURES_LOCKED:
+            free_line = ""
+        elif days > 0:
+            free_line = f"{basic}: free for {days} more day{'s' if days != 1 else ''}. "
+        else:
+            free_line = f"{basic}: the free year has ended. "
         if not pricing.PAID_FEATURES_LOCKED:
-            prem_status.configure(text=f"Included: {names}.")
+            prem_status.configure(text=f"Included: {names}.", foreground=MUTED)
             key_row.pack_forget()
         elif info:
-            prem_status.configure(text=f"Premium is active on this PC: {names}.", foreground=GOOD)
+            prem_status.configure(text=f"License active on this PC. {free_line}", foreground=GOOD)
             key_row.pack_forget()
-        elif pricing.trial_active():
-            days = pricing.trial_days_left()
-            prem_status.configure(text=f"Free trial: {days} day{'s' if days != 1 else ''} left of "
-                                       f"{names}. Have a license key? Paste it here.",
-                                  foreground=GOOD)
-            key_row.pack(fill="x", pady=(6, 0), after=prem_status)
         else:
-            prem_status.configure(text=f"Your free trial has ended. Paste your license key "
-                                       f"to unlock {names}.", foreground=MUTED)
+            prem_status.configure(text=f"{free_line}Premium, one-time purchase: {names}. "
+                                       "Have a license key? Paste it here.", foreground=MUTED)
             key_row.pack(fill="x", pady=(6, 0), after=prem_status)
         draw_qr()
 

@@ -111,7 +111,7 @@ def test_android_matches_and_is_locked():
     prices = [int(n) for n in re.findall(r'Plan\("\w+", "[^"]+", (\d+), "one-time"', kt)]
     assert prices == [6, 7, 9]
     for f in pricing.FEATURES:
-        assert f'"{f}" to "premium"' in kt
+        assert f'"{f}" to "{pricing.FEATURES[f]}"' in kt
     main = (ROOT / "android/app/src/main/java/dev/edgeflow/MainActivity.kt").read_text()
     assert "Pricing.visiblePlans()" in main and "open source" not in main
     assert 'Pricing.has(this, "qr_pair")' in main and 'Pricing.has(this, "files")' in main
@@ -123,22 +123,32 @@ def test_android_matches_and_is_locked():
     assert ".WebcamActivity" in manifest
 
 
-def test_one_year_trial_unlocks_then_ends(tmp_path, monkeypatch):
+def test_free_year_covers_normal_features_not_premium(tmp_path, monkeypatch):
     import json, time
     monkeypatch.setattr(pricing, "LICENSE_PATH", str(tmp_path / "none.txt"))
     monkeypatch.setattr(pricing, "TRIAL_PATH", str(tmp_path / "trial.json"))
     pricing._cache.update(key=None, data=None)
     assert pricing.TRIAL_DAYS == 365
-    assert pricing.trial_days_left() == 365          # first run starts the trial
-    assert all(pricing.has(f) for f in pricing.FEATURES)
+    assert pricing.trial_days_left() == 365          # first run starts the free year
+    assert pricing.has("mouse_share") and pricing.has("remote_screen")
+    for f in ("files", "reply", "qr_pair", "webcam"):  # premium: one-time purchase only
+        assert not pricing.has(f)
     started = json.loads((tmp_path / "trial.json").read_text())["start"]
     assert abs(started - time.time()) < 5
-    # 300 days in: 65 left, still unlocked
     (tmp_path / "trial.json").write_text(json.dumps({"start": time.time() - 300 * 86400}))
-    assert pricing.trial_days_left() == 65 and pricing.has("webcam")
-    # a year and a day in: over, locked again without a key
+    assert pricing.trial_days_left() == 65 and pricing.has("mouse_share")
     (tmp_path / "trial.json").write_text(json.dumps({"start": time.time() - 366 * 86400}))
-    assert pricing.trial_days_left() == 0 and not pricing.has("webcam")
+    assert pricing.trial_days_left() == 0
+    assert not pricing.has("mouse_share") and not pricing.has("remote_screen")
+    assert "free year" in pricing.locked_note("mouse_share")
+
+
+def test_plans_unlock_normal_features_after_the_year(tmp_path, monkeypatch, keypair):
+    for plan, ok in (("screen", {"remote_screen"}), ("mouse", {"mouse_share"}),
+                     ("premium", {"remote_screen", "mouse_share", "files", "webcam"})):
+        assert pricing.set_license(pricing.sign({"v": 1, "p": plan, "id": plan}, keypair))
+        for f in ("remote_screen", "mouse_share", "files", "webcam"):
+            assert pricing.has(f) == (f in ok), (plan, f)
 
 
 def test_trial_file_in_the_future_restarts(tmp_path, monkeypatch):
@@ -150,6 +160,8 @@ def test_trial_file_in_the_future_restarts(tmp_path, monkeypatch):
 
 def test_android_trial_matches():
     kt = (ROOT / "android/app/src/main/java/dev/edgeflow/Pricing.kt").read_text()
-    assert "const val TRIAL_DAYS = 365" in kt and "if (trialActive(ctx)) return true" in kt
+    assert "const val TRIAL_DAYS = 365" in kt
+    assert "if (feature in TRIAL_FEATURES && trialActive(ctx)) return true" in kt
+    assert 'Pricing.has(this, "remote_screen")' in (ROOT / "android/app/src/main/java/dev/edgeflow/MainActivity.kt").read_text()
     main = (ROOT / "android/app/src/main/java/dev/edgeflow/MainActivity.kt").read_text()
     assert "Pricing.trialStart(this)" in main

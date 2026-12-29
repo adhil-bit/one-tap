@@ -386,10 +386,14 @@ The two rules that make it feel native:
 
 ## Premium features and license keys
 
-These need a premium license key (`PAID_FEATURES_LOCKED` in `edgeflow/pricing.py`
-and Android's `Pricing.kt`; set both to false to make them free). Every device first
-gets a **1-year free trial** of all of them, counted from the first time the app runs
-there (`TRIAL_DAYS = 365`; 0 turns the trial off):
+**Normal features** (mouse & keyboard sharing, remote screen) are **free for one year**
+from the first time the app runs on a device (`TRIAL_DAYS = 365`; 0 turns it off); after
+that they need a key for their plan (Remote screen \$6, Mouse & keyboard \$7, or All
+premium \$9, one-time).
+
+**Premium features** are a one-time purchase from day one, with no trial
+(`PAID_FEATURES_LOCKED` in `edgeflow/pricing.py` and Android's `Pricing.kt`; set both to
+false to make them free):
 
 - **File transfer** both ways (drop zone, Send files, Android share menu)
 - **Reply from PC** to phone notifications

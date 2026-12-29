@@ -371,6 +371,12 @@ class Agent:
         conn = self.peers.get(crossing.device.id)
         if conn is None or conn.closed:
             return
+        if not pricing.has("mouse_share"):
+            now = time.monotonic()
+            if now - getattr(self, "_locked_said", 0.0) > 30:
+                self._locked_said = now
+                log(pricing.locked_note("mouse_share"))
+            return
         self.remote = conn
         self.remote_dev = crossing.device
         self.rpos = [float(crossing.entry_pos[0]), float(crossing.entry_pos[1])]
@@ -439,6 +445,11 @@ class Agent:
 
     # -------------------------------------------------------- remote screen
     def _screen_joined(self, conn: Connection) -> None:
+        if not pricing.has("remote_screen"):
+            log(f"{conn.peer.name} wanted to see this screen: " + pricing.locked_note("remote_screen"))
+            conn.send(CTRL, {"action": "screen_error", "why": pricing.locked_note("remote_screen")})
+            conn.close("remote screen needs a license")
+            return
         if self.screen_mode == "off":
             log(f"{conn.peer.name} wanted to see this screen: remote screen is off")
             conn.send(CTRL, {"action": "screen_error",
@@ -503,7 +514,9 @@ class Agent:
 
     def start_internet(self, cfg: dict, signal: dict | None = None):
         """Internet access (see internet.py). Raises InternetUnavailable."""
-        from .internet import InternetHost
+        from .internet import InternetHost, InternetUnavailable
+        if not pricing.has("remote_screen"):
+            raise InternetUnavailable(pricing.locked_note("remote_screen"))
         self.stop_internet()
         host = InternetHost(self, cfg, signal=signal)
         host.start()

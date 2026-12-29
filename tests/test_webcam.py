@@ -106,3 +106,25 @@ def test_license_shared_from_phone(monkeypatch, tmp_path):
     assert pricing.has("webcam")
     a.share_license(conn)
     assert sent[-1] == (CTRL, {"action": "license", "key": key})
+
+
+def test_mouse_and_screen_locked_after_free_year(monkeypatch, tmp_path):
+    import json, time
+    from edgeflow.internet import InternetUnavailable
+    monkeypatch.setattr(pricing, "LICENSE_PATH", str(tmp_path / "none.txt"))
+    monkeypatch.setattr(pricing, "TRIAL_PATH", str(tmp_path / "trial.json"))
+    (tmp_path / "trial.json").write_text(json.dumps({"start": time.time() - 400 * 86400}))
+    pricing._cache.update(key=None, data=None)
+    a = _agent()
+    a.remote = None
+    a.peers = types.SimpleNamespace(by_id={}, get=lambda i: types.SimpleNamespace(closed=False))
+    crossing = types.SimpleNamespace(device=types.SimpleNamespace(id="p1"), entry_pos=(0, 0))
+    a._cross_to(crossing, 0, 0)
+    assert a.remote is None                       # the pointer stays home
+    with pytest.raises(InternetUnavailable):
+        a.start_internet({})
+    conn, sent = _conn()
+    closed = []
+    conn.close = lambda why="": closed.append(why)
+    a._screen_joined(conn)
+    assert closed and sent[-1][1]["action"] == "screen_error"

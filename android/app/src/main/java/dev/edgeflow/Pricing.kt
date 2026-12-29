@@ -22,7 +22,8 @@ object Pricing {
     /** Premium features need a valid license key while this is true. */
     const val PAID_FEATURES_LOCKED = true
 
-    /** Free trial: every premium feature works this many days from first launch. 0 = off. */
+    /** Free year: the normal features (mouse & keyboard, remote screen) work this many
+     *  days from first launch, then need their plan. Premium has no trial. 0 = off. */
     const val TRIAL_DAYS = 365
 
     /** Written by `python tools/license_tool.py genkey`. Empty: no key is valid yet. */
@@ -41,7 +42,11 @@ object Pricing {
     )
 
     /** Paid features and the plan scope that unlocks each. */
-    val FEATURES = mapOf("files" to "premium", "reply" to "premium", "qr_pair" to "premium", "webcam" to "premium")
+    val FEATURES = mapOf("mouse_share" to "mouse_share", "remote_screen" to "remote_screen",
+        "files" to "premium", "reply" to "premium", "qr_pair" to "premium", "webcam" to "premium")
+    /** Normal features: free for the first TRIAL_DAYS. */
+    val TRIAL_FEATURES = setOf("mouse_share", "remote_screen")
+    val BASIC_NAMES = mapOf("mouse_share" to "Mouse & keyboard", "remote_screen" to "Remote screen")
     val FEATURE_NAMES = mapOf("files" to "File transfer", "reply" to "Reply from PC",
         "qr_pair" to "QR pairing", "webcam" to "Phone as webcam")
 
@@ -109,12 +114,14 @@ object Pricing {
     /** Whether this phone may use a paid feature right now. */
     fun has(ctx: Context, feature: String): Boolean {
         if (!PAID_FEATURES_LOCKED || feature !in FEATURES) return true
-        if (trialActive(ctx)) return true
+        if (feature in TRIAL_FEATURES && trialActive(ctx)) return true
         val data = info(ctx) ?: return false
         val plan = PLANS.firstOrNull { it.key == data.optString("p") } ?: return false
         return FEATURES[feature] in plan.covers
     }
 
     fun lockedNote(feature: String): String =
-        "${FEATURE_NAMES[feature] ?: feature} needs a premium license key (Settings)"
+        if (feature in TRIAL_FEATURES)
+            "The free year of ${BASIC_NAMES[feature]} has ended: it needs a license key (Settings)"
+        else "${FEATURE_NAMES[feature] ?: feature} needs a premium license key (Settings)"
 }
